@@ -128,7 +128,15 @@ def _analyse(path, request):
             raise ccx.SolverFailed("CalculiX produced no stresses: the analysis did not converge")
 
         stress_field = ccx.field_per_node(mesh, stress)
-        ccx.write_glb(path, mesh.coordinates, mesh.surface_triangles(), stress_field, low=0.0, high=_top(request))
+        ccx.write_glb(
+            path,
+            mesh.coordinates,
+            mesh.surface_triangles(),
+            stress_field,
+            low=0.0,
+            high=_top(request),
+            cells=mesh.corner_cells(),
+        )
 
     peak_stress = float(np.max(stress_field))
     # Displacement comes back in metres, like everything else in the deck; a

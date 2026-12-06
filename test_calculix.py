@@ -1076,3 +1076,119 @@ def test_an_overloaded_region_is_drawn_red_out_to_where_it_is_overloaded(tmp_pat
 def test_a_uniform_field_is_drawn_uncut(tmp_path):
     points, faces, colours = _written(tmp_path, [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)], [5.0, 5.0, 5.0])
     assert len(points) == 3 and len(faces) == 1 and len({tuple(c) for c in colours}) == 1
+
+
+# --------------------------------------------------------------------------- #
+# What a section is cut from                                                  #
+# --------------------------------------------------------------------------- #
+
+
+def _glb(path):
+    """A binary glTF's JSON document and binary chunk."""
+    import json
+    import struct
+
+    data = path.read_bytes()
+    assert data[:4] == b"glTF"
+    chunks, offset = {}, 12
+    while offset + 8 <= len(data):
+        length, kind = struct.unpack_from("<I4s", data, offset)
+        chunks[kind] = data[offset + 8 : offset + 8 + length]
+        offset += 8 + length
+    return json.loads(chunks[b"JSON"]), chunks[b"BIN\0"]
+
+
+def _array(document, binary, index, dtype):
+    """One accessor's array, an element a row."""
+    accessor = document["accessors"][index]
+    view = document["bufferViews"][accessor["bufferView"]]
+    width = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}[accessor["type"]]
+    assert view.get("byteStride", np.dtype(dtype).itemsize * width) == np.dtype(dtype).itemsize * width
+    offset = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+    return np.frombuffer(binary, dtype=dtype, count=accessor["count"] * width, offset=offset).reshape(-1, width)
+
+
+def _stack(tmp_path, cells=None):
+    """Two tetrahedra stacked along Z, written with a field linear in Z - and their volume, or 'cells'."""
+    mesh = _two_tetrahedra()
+    values = 100.0 * mesh.coordinates[:, 2]
+    # Not where '_written' writes: a test compares the two.
+    path = tmp_path / "with-volume.glb"
+    ccx.write_glb(
+        str(path),
+        mesh.coordinates,
+        mesh.surface_triangles(),
+        values,
+        low=0.0,
+        high=500.0,
+        cells=mesh.corner_cells() if cells is None else cells,
+    )
+    return mesh, values, path
+
+
+def test_corner_cells_are_each_element_s_corners_in_the_order_of_the_coordinates():
+    assert _two_tetrahedra().corner_cells().tolist() == [[0, 1, 2, 3], [0, 1, 2, 4]]
+    # A second-order element's mid-side nodes are not corners of a cell.
+    quadratic = ccx.Mesh(
+        node_ids=np.arange(11, 21, dtype=np.int64),
+        coordinates=np.zeros((10, 3)),
+        elements=[(1, list(range(11, 21)))],
+        element_type="C3D10",
+        extent=10.0,
+    )
+    assert quadratic.corner_cells().tolist() == [[0, 1, 2, 3]]
+
+
+def test_a_result_keeps_the_volume_its_surface_is_the_outside_of(tmp_path):
+    """Where PartCAD's `cae_section` looks for it, laid out as its `cae_support` writes it."""
+    pytest.importorskip("trimesh")
+    mesh, values, path = _stack(tmp_path)
+    document, binary = _glb(path)
+
+    primitive = document["meshes"][0]["primitives"][0]
+    said = primitive["extras"][ccx.EXTRAS_KEY]
+    assert said["field"] == {"low": 0.0, "high": 500.0}
+    volume = said["volume"]
+    assert volume["corners"] == 4 and volume["points"] == 5
+    # Last among the accessors and last in the file: PartCAD takes them off the
+    # end to send the surface alone.
+    accessors, views = len(document["accessors"]), len(document["bufferViews"])
+    assert (volume["values"], volume["cells"]) == (accessors - 2, accessors - 1)
+    assert [document["accessors"][k]["bufferView"] for k in (accessors - 2, accessors - 1)] == [views - 2, views - 1]
+    assert document["buffers"][0]["byteLength"] <= len(binary)
+
+    # A value for every point drawn: the mesh's own first, in order, then the
+    # ones cutting the surface at the ramp's levels added.
+    positions = _array(document, binary, primitive["attributes"]["POSITION"], "<f4")
+    kept = _array(document, binary, volume["values"], "<f4")[:, 0]
+    assert len(kept) == len(positions) > 5
+    expected = np.column_stack((mesh.coordinates[:, 0], mesh.coordinates[:, 2], -mesh.coordinates[:, 1]))
+    np.testing.assert_allclose(positions[:5] * ccx.MM_PER_M, expected, atol=1e-4)
+    # The field is linear in Z, which a drawn point's Y is.
+    np.testing.assert_allclose(kept, 100.0 * positions[:, 1] * ccx.MM_PER_M, atol=1e-3)
+    assert _array(document, binary, volume["cells"], "<u4").ravel().tolist() == [0, 1, 2, 3, 0, 1, 2, 4]
+
+
+def test_the_volume_leaves_the_surface_as_it_was_drawn(tmp_path):
+    trimesh = pytest.importorskip("trimesh")
+    mesh, values, path = _stack(tmp_path)
+    points, faces, colours = _written(tmp_path, mesh.coordinates, mesh.surface_triangles(), values, low=0.0, high=500.0)
+    # The file that keeps the volume, beside the one written without it.
+    assert path.name != "result.glb" and path.read_bytes() != (tmp_path / "result.glb").read_bytes()
+    drawn = trimesh.load(str(path), force="mesh", process=False)
+    # Y-up again, as both were written.
+    np.testing.assert_allclose(
+        np.asarray(drawn.vertices) * ccx.MM_PER_M,
+        np.column_stack((points[:, 0], points[:, 2], -points[:, 1])),
+        atol=1e-4,
+    )
+    assert np.asarray(drawn.faces).tolist() == faces.tolist()
+    assert np.asarray(drawn.visual.vertex_colors)[:, :3].tolist() == colours.tolist()
+
+
+def test_a_volume_that_does_not_fit_is_left_out_rather_than_failing_the_analysis(tmp_path, capsys):
+    pytest.importorskip("trimesh")
+    _, _, path = _stack(tmp_path, cells=np.array([[0, 1, 2, 99]]))
+    document, _ = _glb(path)
+    assert "volume" not in document["meshes"][0]["primitives"][0].get("extras", {}).get(ccx.EXTRAS_KEY, {})
+    assert "without its volume" in capsys.readouterr().err

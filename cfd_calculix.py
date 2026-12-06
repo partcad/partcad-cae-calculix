@@ -128,7 +128,14 @@ def _analyse(path, request):
         pressures = fields["PS3DF"] or fields["SA3DF"]
 
         speed_field = ccx.field_per_node(mesh, velocities)
-        ccx.write_glb(path, mesh.coordinates, mesh.surface_triangles(), speed_field, low=0.0)
+        ccx.write_glb(
+            path,
+            mesh.coordinates,
+            mesh.surface_triangles(),
+            speed_field,
+            low=0.0,
+            cells=mesh.corner_cells(),
+        )
 
     peak_speed = float(np.max(speed_field))
     values = [entry[0] for entry in pressures.values()] if pressures else []

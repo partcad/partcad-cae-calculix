@@ -24,11 +24,14 @@ is told so as a sentence naming what to install, because that is a finding about
 the machine rather than about the part.
 """
 
+import json
 import math
 import os
 import platform
 import shutil
+import struct
 import subprocess
+import sys
 import tempfile
 
 # Where to look for the solver, after PATH. The names the distributions use:
@@ -42,6 +45,11 @@ CCX_DIRECTORIES = ("/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/opt/Calc
 # The environment variable that overrides all of that, for a machine where the
 # solver lives somewhere nobody would guess.
 CCX_ENV = "PARTCAD_CCX"
+
+# Where PartCAD looks, under the `extras` of a result's first primitive, for
+# what it needs to cut a section of the result (`cae_support` in PartCAD): the
+# scale the colours are drawn on, and the volume the surface is the outside of.
+EXTRAS_KEY = "partcad"
 
 # Millimetres per metre. PartCAD carries geometry in millimetres; CalculiX has no
 # units of its own, so a deck is only consistent if everything in it agrees, and
@@ -252,6 +260,21 @@ class Mesh:
 
         triangles = [face for face in counts.values() if face is not None]
         return np.array([[index_of[node] for node in face] for face in triangles], dtype=np.int64)
+
+    def corner_cells(self):
+        """Every element as the indices of its four corners in `coordinates`: the volume a result keeps.
+
+        What PartCAD cuts a section of the result from, so that a cut shows the
+        field inside the part rather than a hollow shell. A second-order
+        element's mid-side nodes are left out, as `surface_triangles` leaves
+        them out: the field is cut along the edges between the corners.
+        """
+        import numpy as np
+
+        index_of = {node: index for index, node in enumerate(self.node_ids)}
+        return np.array(
+            [[index_of[node] for node in nodes[:4]] for _element_id, nodes in self.elements], dtype=np.int64
+        )
 
 
 def mesh_shape(shape, size_fraction, order):
@@ -673,7 +696,7 @@ def split_at_levels(points, triangles, values, levels):
     return points, result, values
 
 
-def write_glb(path, coordinates, triangles, values, low=None, high=None):
+def write_glb(path, coordinates, triangles, values, low=None, high=None, cells=None):
     """The result surface as a binary glTF, coloured by the field.
 
     Metres and Y-up, which is what glTF is and what the PartCAD Viewer expects of
@@ -685,11 +708,17 @@ def write_glb(path, coordinates, triangles, values, low=None, high=None):
     (`split_at_levels`), so that the colour blended across a triangle is the
     colour of the value there: a region past `high` is drawn wholly in the top
     colour, out to where the field crosses it.
+
+    `cells` is the volume the surface is the outside of, as the indices of each
+    tetrahedron's corners in `coordinates` (`Mesh.corner_cells`). With it the
+    file keeps the field inside the part as well (`keep_volume`), which is what
+    PartCAD cuts a section of; without it a section shows the surface alone.
     """
     import numpy as np
     import trimesh
 
     values = np.asarray(values, dtype=float)
+    count = len(coordinates)
     finite = values[np.isfinite(values)]
     low = (float(finite.min()) if finite.size else 0.0) if low is None else float(low)
     high = (float(finite.max()) if finite.size else 0.0) if high is None else float(high)
@@ -711,8 +740,76 @@ def write_glb(path, coordinates, triangles, values, low=None, high=None):
         vertex_colors=colours_for(values, low, high),
         process=False,
     )
+    data = trimesh.exchange.gltf.export_glb(trimesh.Scene(mesh))
+    if cells is not None:
+        try:
+            data = keep_volume(data, values, cells, count, low, high)
+        except Exception as e:  # The surface is the result; what a section is cut from is a view of it.
+            print("The result is written without its volume, so a section of it is hollow: %s" % e, file=sys.stderr)
     with open(path, "wb") as f:
-        f.write(trimesh.exchange.gltf.export_glb(trimesh.Scene(mesh)))
+        f.write(data)
+
+
+def keep_volume(glb, values, cells, points, low, high):
+    """A binary glTF with the volume its surface is the outside of kept beside it: what PartCAD cuts a section of.
+
+    The layout PartCAD's `cae_support` writes and its `cae_section` reads: the
+    value at every point the file draws (`values`, one per position, in their
+    order) and the corners of every cell (`cells`, indices of the first
+    `points` positions), as the file's last two accessors and buffer views, so
+    that PartCAD can send the surface without them; and under the first
+    primitive's `extras`, the scale the colours are drawn on and where the
+    volume is. Appended after what trimesh wrote, which is left as it was.
+    """
+    import numpy as np
+
+    magic, version, _ = struct.unpack_from("<4sII", glb, 0)
+    if magic != b"glTF" or version != 2:
+        raise ValueError("not a binary glTF 2.0")
+    chunks, offset = {}, 12
+    while offset + 8 <= len(glb):
+        length, kind = struct.unpack_from("<I4s", glb, offset)
+        chunks[kind] = glb[offset + 8 : offset + 8 + length]
+        offset += 8 + length
+    document = json.loads(chunks[b"JSON"])
+    binary = bytearray(chunks.get(b"BIN\0", b""))[: document["buffers"][0]["byteLength"]]
+
+    values = np.asarray(values, dtype="<f4")
+    cells = np.asarray(cells, dtype="<u4")
+    primitive = document["meshes"][0]["primitives"][0]
+    drawn = document["accessors"][primitive["attributes"]["POSITION"]]["count"]
+    if values.size != drawn or points > drawn:
+        raise ValueError("%d values for %d points drawn" % (values.size, drawn))
+    if cells.ndim != 2 or cells.shape[1] != 4 or (cells.size and int(cells.max()) >= points):
+        raise ValueError("the cells are not tetrahedra of the points")
+
+    views = document.setdefault("bufferViews", [])
+    accessors = document.setdefault("accessors", [])
+    for blob, component in ((values.tobytes(), 5126), (cells.tobytes(), 5125)):
+        binary.extend(b"\0" * (-len(binary) % 4))
+        views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(blob)})
+        binary.extend(blob)
+        accessors.append(
+            {"bufferView": len(views) - 1, "componentType": component, "count": len(blob) // 4, "type": "SCALAR"}
+        )
+    said = primitive.setdefault("extras", {}).setdefault(EXTRAS_KEY, {})
+    said["field"] = {"low": float(low), "high": float(high)}
+    said["volume"] = {"values": len(accessors) - 2, "cells": len(accessors) - 1, "corners": 4, "points": int(points)}
+    document["buffers"][0]["byteLength"] = len(binary)
+
+    header = json.dumps(document, separators=(",", ":")).encode()
+    header += b" " * (-len(header) % 4)
+    binary.extend(b"\0" * (-len(binary) % 4))
+    total = 12 + 8 + len(header) + 8 + len(binary)
+    return b"".join(
+        (
+            struct.pack("<4sII", b"glTF", 2, total),
+            struct.pack("<I4s", len(header), b"JSON"),
+            header,
+            struct.pack("<I4s", len(binary), b"BIN\0"),
+            bytes(binary),
+        )
+    )
 
 
 def field_per_node(mesh, per_node, default=0.0):
