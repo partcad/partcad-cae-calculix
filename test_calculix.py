@@ -1112,7 +1112,8 @@ def _stack(tmp_path, cells=None):
     """Two tetrahedra stacked along Z, written with a field linear in Z - and their volume, or 'cells'."""
     mesh = _two_tetrahedra()
     values = 100.0 * mesh.coordinates[:, 2]
-    path = tmp_path / "result.glb"
+    # Not where '_written' writes: a test compares the two.
+    path = tmp_path / "with-volume.glb"
     ccx.write_glb(
         str(path),
         mesh.coordinates,
@@ -1172,6 +1173,8 @@ def test_the_volume_leaves_the_surface_as_it_was_drawn(tmp_path):
     trimesh = pytest.importorskip("trimesh")
     mesh, values, path = _stack(tmp_path)
     points, faces, colours = _written(tmp_path, mesh.coordinates, mesh.surface_triangles(), values, low=0.0, high=500.0)
+    # The file that keeps the volume, beside the one written without it.
+    assert path.name != "result.glb" and path.read_bytes() != (tmp_path / "result.glb").read_bytes()
     drawn = trimesh.load(str(path), force="mesh", process=False)
     # Y-up again, as both were written.
     np.testing.assert_allclose(
