@@ -116,6 +116,13 @@ written. `cfd` reads neither.
 The result model is written to `<part>.<analysis>.glb` and shown in the PartCAD Viewer's FEA and CFD tabs,
 turned and zoomed like any other 3D object. The findings are listed under it.
 
+The file keeps the volume mesh too, beside the surface it draws: the value at every node and the corners of
+every tetrahedron, as its last two accessors, named under `extras.partcad` of its primitive with the scale its
+colours are drawn on -- the layout PartCAD's own `cae_support` writes. That is what the viewer's **section**
+sliders cut: PartCAD cuts the result itself, without running CalculiX again, and the faces of the cut show the
+stress or the speed inside the part. A PartCAD that does not read it draws the surface as before, and sends it
+without the volume; a result written without it is cut as the hollow shell of its surface.
+
 ## What it is
 
 Two file types in a `cae:` section, which is the same shape as an `export:` or a `render:` one — `path` names
@@ -292,8 +299,9 @@ including the case where two negative values fill their fields and touch, which 
 line on whitespace), `von_mises` against its closed form, `surface_triangles` finding exactly the faces one
 element owns, the port-to-node-set mapping, the deck writer's 16-per-line node sets, a load applied straight down or
 along the direction the part stated and the part weighed under its own gravity, that a runtime without the
-solver or the mesher says which one and what would explain it, and that both file types declare the image and
-pin it to something immutable.
+solver or the mesher says which one and what would explain it, that both file types declare the image and
+pin it to something immutable, and that the result keeps its volume where PartCAD reads it without the surface it
+draws changing.
 
 That suite has already earned itself: the `.frd` reader's column offsets were wrong on the first draft — every
 field came back empty, which looks exactly like a solver that did not converge — and the offsets are now
