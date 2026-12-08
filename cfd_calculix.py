@@ -145,7 +145,9 @@ def _analyse(path, request):
     return {
         "success": True,
         "findings": findings,
-        "warnings": [
+        # A note, as 'fea_calculix' says its summary: what the run measured,
+        # logged as INFO. What is wrong with it is a finding above.
+        "notes": [
             "Peak speed %.3g m/s, pressure drop %.3g Pa, over %d elements"
             % (peak_speed, pressure_drop, len(mesh.elements))
         ],

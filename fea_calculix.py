@@ -148,8 +148,11 @@ def _analyse(path, request):
         "success": True,
         "findings": findings,
         # Reported whether or not there is a finding: "it passed, at 62% of
-        # yield" and "it passed, at 3%" are different answers.
-        "warnings": [_summary(peak_stress, peak_displacement, len(mesh.elements), request)],
+        # yield" and "it passed, at 3%" are different answers. A note rather
+        # than a warning, which PartCAD logs as INFO: a run that found nothing
+        # asks nothing of its reader, and whatever is wrong is a finding above.
+        # A PartCAD older than the one that reads 'notes' leaves it unsaid.
+        "notes": [_summary(peak_stress, peak_displacement, len(mesh.elements), request)],
     }
 
 
