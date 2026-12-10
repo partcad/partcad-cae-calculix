@@ -1004,6 +1004,134 @@ def test_a_yield_strength_of_nought_is_said_rather_than_divided_by():
 
 
 # --------------------------------------------------------------------------- #
+# What a part's 'validation:' reads                                           #
+# --------------------------------------------------------------------------- #
+
+
+def test_the_measurements_are_partcads_names_in_partcads_units():
+    """N, mm and MPa: the stress leaves the Pa the deck works in, and the reaction is a magnitude."""
+    import fea_calculix
+
+    measured = fea_calculix._measurements(5.83e7, 0.1655, [3.0, 0.0, -4.0])
+    assert measured == {
+        "peak_von_mises": pytest.approx(58.3),
+        "peak_displacement": pytest.approx(0.1655),
+        "reaction": pytest.approx(5.0),
+    }
+
+
+def test_the_deck_asks_for_the_reactions_beside_the_displacements():
+    """'RF', which CalculiX writes out as the 'FORC' block that '_reaction' reads."""
+    step = _step({"load": 10.0}, {"self_weight": False})
+    assert step[step.index("*NODE FILE") + 1] == "U, RF"
+
+
+# What CalculiX 2.21 writes for a bar of two bricks, held at nodes 1 to 4 and
+# pulled at nodes 9 to 12 by (1, 0, -2.5) N each: the force *at* every node, so
+# the loaded ones carry their load, the free ones nothing, and the held ones
+# what holds the bar -- which balances the (4, 0, -10) N it carries.
+FORC = _frd_block(
+    "FORC",
+    3,
+    [
+        (1, [-0.214660, 0.0266088, -1.5]),
+        (2, [-1.78534, 1.54407, 6.5]),
+        (3, [-1.78534, -1.54407, 6.5]),
+        (4, [-0.214660, -0.0266088, -1.5]),
+        (5, [4.7e-15, 1.0e-15, -3.4e-15]),
+        (9, [1.0, 0.0, -2.5]),
+        (10, [1.0, 0.0, -2.5]),
+        (11, [1.0, 0.0, -2.5]),
+        (12, [1.0, 0.0, -2.5]),
+    ],
+)
+
+
+def test_the_reaction_is_what_the_held_nodes_carry_and_balances_the_load(tmp_path):
+    import fea_calculix
+
+    path = tmp_path / "job.frd"
+    path.write_text(FORC)
+    forces = ccx.read_frd(str(path), {"FORC": 3})["FORC"]
+    held = [("FIX0", [1, 2], {"fix": True}), ("FIX1", [3, 4], {"fix": True})]
+    assert fea_calculix._reaction(forces, held) == pytest.approx([-4.0, 0.0, 10.0], abs=1e-4)
+
+
+def test_a_node_two_fixtures_share_is_counted_once(tmp_path):
+    """Two ports close together reach some of the same nodes; the force at one is not held twice."""
+    import fea_calculix
+
+    path = tmp_path / "job.frd"
+    path.write_text(FORC)
+    forces = ccx.read_frd(str(path), {"FORC": 3})["FORC"]
+    overlapping = [("FIX0", [1, 2, 3], {"fix": True}), ("FIX1", [2, 3, 4], {"fix": True})]
+    assert fea_calculix._reaction(forces, overlapping) == pytest.approx([-4.0, 0.0, 10.0], abs=1e-4)
+    # A node CalculiX wrote nothing for -- a run that did not get that far -- adds nothing.
+    assert fea_calculix._reaction({}, overlapping) == [0.0, 0.0, 0.0]
+
+
+@pytest.mark.parametrize(
+    "request_, peak_stress, peak_displacement, limit",
+    [
+        ({"yield_strength": 2.5e8}, 3.0e8, 0.1, "yield_strength"),
+        ({"yield_strength": 2.5e8, "safety_factor": 1.5}, 2.0e8, 0.1, "safety_factor"),
+        ({"max_displacement": 0.5}, 1.0e6, 0.6, "max_displacement"),
+    ],
+)
+def test_every_finding_of_a_threshold_names_it(request_, peak_stress, peak_displacement, limit):
+    """What lets a part's own 'validation:' replace it: PartCAD does not fail a validated part over a 'limit'."""
+    import fea_calculix
+
+    findings = fea_calculix._verdict(peak_stress, peak_displacement, request_)
+    assert [finding["limit"] for finding in findings] == [limit]
+
+
+def test_a_flow_threshold_s_finding_names_it_too():
+    import cfd_calculix
+
+    findings = cfd_calculix._verdict(80.0, 9000.0, {"max_velocity": 50, "max_pressure_drop": 5000})
+    assert [finding["limit"] for finding in findings] == ["max_velocity", "max_pressure_drop"]
+
+
+def test_a_bar_pulled_at_one_end_is_held_with_what_it_carries(tmp_path):
+    """End to end, where there is a solver and a mesher: the reaction balances the load, by equilibrium.
+
+    The one measurement with an answer known in closed form whatever the mesh
+    is: weightless, the fixture holds the bar with exactly the 100 N it carries.
+    """
+    pytest.importorskip("gmsh")
+    bd = pytest.importorskip("build123d")
+    try:
+        ccx.find_ccx()
+    except ccx.SolverMissing:
+        pytest.skip("no CalculiX here")
+    import fea_calculix
+
+    result = fea_calculix.process(
+        str(tmp_path / "bar.fea.glb"),
+        {
+            "analysis": "fea",
+            "wrapped": bd.Box(40, 10, 10).moved(bd.Location((20, 0, 0))),
+            "mesh_size": 0.1,
+            "mesh_order": 2,
+            "port_radius": 0.05,
+            "self_weight": False,
+            "boundary": [
+                {"fix": True, "port": "held", "location": [[0, 0, 0], [-1, 0, 0], 0]},
+                {"load": 100.0, "port": "pulled", "location": [[40, 0, 5], [0, 0, 1], 0]},
+            ],
+        },
+    )
+    assert result["success"], result.get("exception")
+    measured = result["measurements"]
+    assert measured["reaction"] == pytest.approx(100.0, rel=1e-3)
+    assert measured["peak_von_mises"] > 0
+    assert measured["peak_displacement"] > 0
+    # The summary says the same numbers.
+    assert "%.3g MPa" % measured["peak_von_mises"] in result["notes"][0]
+
+
+# --------------------------------------------------------------------------- #
 # Colours a viewer blends correctly                                           #
 # --------------------------------------------------------------------------- #
 
