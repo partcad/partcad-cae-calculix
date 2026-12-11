@@ -23,6 +23,7 @@ Run it with `pytest test_calculix.py`. It needs `numpy` and nothing else.
 
 import re
 import os
+import subprocess
 import sys
 
 import numpy as np
@@ -546,6 +547,71 @@ def test_read_frd_keeps_the_last_step(tmp_path):
     path.write_text(FRD + second)
     fields = ccx.read_frd(str(path), {"DISP": 3})
     assert fields["DISP"][1] == pytest.approx([9e-4, 9e-4, 9e-4])
+
+
+def test_read_frd_reads_a_value_whose_exponent_took_the_e(tmp_path):
+    """Fortran drops the 'E' of a three-digit exponent, and a diverged run writes exactly that."""
+    path = tmp_path / "job.frd"
+    path.write_text(
+        "    1PSTEP                         1           1           1\n"
+        "  100CL  101 0.100000000         3                     0    1           1\n"
+        " -4  V3DF        4    1\n"
+        " -1         1-0.29144+100 0.10000E+01 0.12345-120\n"
+        " -3\n"
+    )
+    velocity = ccx.read_frd(str(path), {"V3DF": 3})["V3DF"][1]
+    assert velocity == [pytest.approx(-0.29144e100), pytest.approx(1.0), pytest.approx(0.12345e-120)]
+
+
+def test_a_field_that_is_not_a_number_is_still_refused():
+    with pytest.raises(ValueError):
+        ccx.frd_float("nonsense")
+
+
+def test_what_calculix_said_when_it_stopped_is_its_error_and_the_lines_under_it():
+    stdout = (
+        " iteration 1\n"
+        "\n"
+        " *WARNING in e_c3d: nonpositive jacobian\n"
+        " *ERROR in initialcfd: absolute temperature \n"
+        "        is nearly zero; maybe absolute zero \n"
+        "        was wrongly defined\n"
+        "\n"
+    )
+    assert ccx.stopped_with(stdout) == (
+        "*ERROR in initialcfd: absolute temperature\nis nearly zero; maybe absolute zero\nwas wrongly defined"
+    )
+    assert ccx.stopped_with(" *WARNING in e_c3d: nonpositive jacobian\n") == ""
+    assert ccx.stopped_with(None) == ""
+
+
+def test_an_error_calculix_recovered_from_is_not_a_run_that_stopped():
+    """'increment is recalculated' is an '*ERROR' followed by more increments; a run that then finished answered."""
+    stdout = (
+        " *ERROR in con2phys: too many iterations\n"
+        "        for node          75\n"
+        "        increment is recalculated\n"
+        "\n"
+        " increment 4 attempt 2\n"
+        "\n"
+        " Job finished\n"
+    )
+    assert ccx.stopped_with(stdout) == ""
+
+
+def test_a_run_that_stopped_with_an_error_is_a_failure_whatever_it_left_behind(monkeypatch, tmp_path):
+    """ccx exits 0 after an '*ERROR', and a diverged run leaves a '.frd' of what it reached; neither is an answer."""
+
+    def run(arguments, cwd, **_kwargs):
+        (tmp_path / "job.frd").write_text(" -4  V3DF        4    1\n -1         1-0.29144+100\n -3\n")
+        return subprocess.CompletedProcess(
+            arguments, 0, stdout=" *ERROR in compdt; strongly decreasing time increment;\n", stderr=""
+        )
+
+    monkeypatch.setattr(ccx, "find_ccx", lambda: "ccx")
+    monkeypatch.setattr(ccx.subprocess, "run", run)
+    with pytest.raises(ccx.SolverFailed, match="strongly decreasing time increment"):
+        ccx.run_ccx(["*NODE"], str(tmp_path))
 
 
 def test_read_frd_of_a_file_with_nothing_in_it(tmp_path):
