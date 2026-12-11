@@ -52,6 +52,13 @@ then breaks differently: at a tenth it ends in `con2phys: too many iterations` i
 marches far longer and still ends in `compdt`. A deck tuned that way would also be answering with
 thermodynamics that were made up to move a number, which is not a result worth having.
 
+A run that ends that way now says so in CalculiX's own words. ccx reports a stop on standard output and exits 0,
+after writing a `.frd` of the increments it reached -- velocities past 1e100, which Fortran writes with no `E`
+(`-0.29144+100`) -- and the reader used to fall over that with a `ValueError`. Now an `*ERROR` from a run that
+never printed `Job finished` is the answer, the field it left behind is not read, and a three-digit exponent
+reads as the number it is. An `*ERROR` CalculiX recovers from (`increment is recalculated`) does not end a run
+that goes on to finish.
+
 So it is solver work, not tuning. **Do not read a number out of `cfd`.** It is shipped because the machinery
 around it — the section, the command, the tab — is worth having in place, not because it answers.
 

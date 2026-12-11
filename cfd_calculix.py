@@ -107,7 +107,17 @@ def _analyse(path, request):
 
     with tempfile.TemporaryDirectory() as work:
         deck = _deck(mesh, wall_sets, driven_sets, outlet_sets, request, radius)
-        results = ccx.run_ccx(deck, work)
+        try:
+            results = ccx.run_ccx(deck, work)
+        except ccx.SolverFailed as e:
+            # What CalculiX said, and what it means here: its incompressible
+            # solver diverges on the flows tried so far, which is the README's
+            # first section, and a reader should not go looking for a mistake in
+            # their part over it.
+            raise ccx.SolverFailed(
+                "%s\n\nCalculiX's own CFD solver does not converge yet; see 'Status' in this package's "
+                "README. Another 'cfd' implementation answers in the meantime (pc cae cfd -i ...)." % e
+            ) from e
         # A CFD step is not named like a structural one: CalculiX writes `V3DF`
         # for velocity and `PS3DF` for static pressure, where a static step
         # writes `DISP` and `STRESS`. Asked for the structural names, `read_frd`
