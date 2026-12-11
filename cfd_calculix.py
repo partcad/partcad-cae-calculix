@@ -159,7 +159,8 @@ def _verdict(peak_speed, pressure_drop, request):
 
     The thresholds are parameters of the file type, the same way `fea`'s are, so
     a package that knows what its own channel is for says so once in its `cae:`
-    section instead of arguing with a default on every part.
+    section instead of arguing with a default on every part -- and each finding
+    names the one that decided it, as `limit`, as `fea`'s do.
     """
     findings = []
 
@@ -173,6 +174,7 @@ def _verdict(peak_speed, pressure_drop, request):
                     % (peak_speed, float(limit))
                 ),
                 "where": "peak velocity",
+                "limit": "max_velocity",
             }
         )
 
@@ -186,6 +188,7 @@ def _verdict(peak_speed, pressure_drop, request):
                     % (pressure_drop, float(limit))
                 ),
                 "where": "pressure drop",
+                "limit": "max_pressure_drop",
             }
         )
     return findings

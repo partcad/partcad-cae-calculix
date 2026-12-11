@@ -135,7 +135,39 @@ what it writes, and everything else is a parameter handed to the script:
 | `cfd` | Incompressible flow through the part, read as the fluid volume | a glTF coloured by speed |
 
 Both answer with **findings**: the JSON array of what the analysis has to say about the part. An empty one is
-a pass, which is what `pc qual test`'s `fea` and `cfd` checks require.
+a pass, which is what `pc qual test`'s `fea` and `cfd` checks require of a part that states no `validation:`.
+
+### What `fea` measures
+
+`fea` also answers with **measurements**: the numbers it arrived at, under the names PartCAD gives them and in
+PartCAD's units, so that a part can state its own limits beside its load instead of leaving them to this
+package's thresholds:
+
+| Name | Unit | What it is |
+| --- | --- | --- |
+| `peak_von_mises` | MPa | the highest von Mises stress anywhere in the part |
+| `peak_displacement` | mm | the furthest any point of the part moves |
+| `reaction` | N | the magnitude of the force the fixtures hold the part with |
+
+```yaml
+    fea:
+      loaded:
+        fix: [m3-screw]
+        load: {hook: 5 kg}
+        validation: peak_von_mises <= 120 and peak_displacement <= 0.5 and reaction >= 45
+```
+
+`reaction` is CalculiX's own reaction force (`RF`), summed over the nodes of every fixed port, each node once.
+By equilibrium it balances what the part carries -- its loads, and its weight unless it is weightless -- so a
+lower bound on it is how a validation proves the load landed on the part rather than on nothing.
+
+A part that states a `validation:` is judged by it in place of the thresholds below: each finding they make
+names the parameter that decided it, as `limit` (`yield_strength`, `safety_factor`, `max_displacement`), and
+PartCAD does not fail a validated part over one. A finding that names none -- a port that is not near any
+material -- says the numbers cannot be trusted, and fails it all the same.
+
+`cfd` measures nothing yet: its numbers are not to be read (see [Status](#status-fea-works-cfd-does-not-yet)), and a
+validation that passed on them would be worse than none. Its threshold findings name their `limit` too.
 
 Every parameter is documented in `partcad.yaml` beside its default — the mesh density, the material, the
 thresholds that decide what counts as a finding. A package re-tunes any of them in a `cae:` section of its
@@ -293,12 +325,16 @@ name, so one line covers both.
 pytest test_calculix.py          # needs numpy and pyyaml; no solver, no gmsh
 ```
 
-An end-to-end run needs the image, so this suite deliberately does not attempt one — which does *not* rule out
+One test runs end to end, where it finds `ccx`, `gmsh` and `build123d`, and skips otherwise: a bar held at one
+end and pulled with 100 N at the other, whose `reaction` has to come back as 100 N whatever the mesh, by
+equilibrium. Beyond that one, an end-to-end run needs the image, so this suite deliberately does not attempt one — which does *not* rule out
 the parts most likely to be quietly wrong. What is covered is the `.frd` reader (fixed-column parsing,
 including the case where two negative values fill their fields and touch, which is what rules out splitting the
 line on whitespace), `von_mises` against its closed form, `surface_triangles` finding exactly the faces one
 element owns, the port-to-node-set mapping, the deck writer's 16-per-line node sets, a load applied straight down or
-along the direction the part stated and the part weighed under its own gravity, that a runtime without the
+along the direction the part stated and the part weighed under its own gravity, the measurements in PartCAD's
+units and the reaction summed over the held nodes alone (against what CalculiX 2.21 writes for a bar), every
+threshold's finding naming its `limit`, that a runtime without the
 solver or the mesher says which one and what would explain it, that both file types declare the image and
 pin it to something immutable, and that the result keeps its volume where PartCAD reads it without the surface it
 draws changing.

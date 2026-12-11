@@ -16,9 +16,18 @@ What PartCAD hands over is in the request:
                    and which of the two named it
     <parameters>   everything declared on the `fea:` file type in partcad.yaml
 
-and what goes back is a coloured glTF at `path` plus `findings`: what the
-analysis has to say about the part. An empty `findings` is a pass, and is what
-`pc qual test`'s `fea` check requires.
+and what goes back is a coloured glTF at `path`, plus `findings`: what the
+analysis has to say about the part, and `measurements`: the numbers it arrived
+at, under PartCAD's names and in its units --
+
+    peak_von_mises      MPa   the highest von Mises stress anywhere in the part
+    peak_displacement   mm    the furthest any point of the part moves
+    reaction            N     the magnitude of the force the fixtures hold it with
+
+A part that states a `validation:` is judged by those, against limits of its
+own (`peak_von_mises <= 120 and reaction >= 45`), and these findings are only
+reported beside it. A part that states none passes when `findings` is empty,
+which is what `pc qual test`'s `fea` check requires of it.
 
 Two decisions are worth stating because they are the ones that make an answer
 mean something:
@@ -118,7 +127,8 @@ def _analyse(path, request):
     with tempfile.TemporaryDirectory() as work:
         deck = _deck(mesh, fixed_sets, loaded_sets, request)
         results = ccx.run_ccx(deck, work)
-        fields = ccx.read_frd(results, {"DISP": 3, "STRESS": 6})
+        # 'FORC' is what '*NODE FILE' calls 'RF' once it is written out.
+        fields = ccx.read_frd(results, {"DISP": 3, "STRESS": 6, "FORC": 3})
 
         stress = {node: ccx.von_mises(values) for node, values in fields["STRESS"].items()}
         displacement = {
@@ -143,10 +153,16 @@ def _analyse(path, request):
     # reader thinks in millimetres.
     peak_displacement = max(displacement.values(), default=0.0) * ccx.MM_PER_M
 
+    reaction = _reaction(fields["FORC"], fixed_sets)
+
     findings.extend(_verdict(peak_stress, peak_displacement, request))
     return {
         "success": True,
         "findings": findings,
+        # What a part's 'validation:' reads, in PartCAD's units: the stress in
+        # MPa, as the summary says it, rather than the Pa the deck works in. A
+        # PartCAD older than the one that reads it leaves it unread.
+        "measurements": _measurements(peak_stress, peak_displacement, reaction),
         # Reported whether or not there is a finding: "it passed, at 62% of
         # yield" and "it passed, at 3%" are different answers. A note rather
         # than a warning, which PartCAD logs as INFO: a run that found nothing
@@ -154,6 +170,42 @@ def _analyse(path, request):
         # A PartCAD older than the one that reads 'notes' leaves it unsaid.
         "notes": [_summary(peak_stress, peak_displacement, len(mesh.elements), request)],
     }
+
+
+def _measurements(peak_stress, peak_displacement, reaction):
+    """The numbers of a run, by the names PartCAD reads them under ('partcad.cae.MEASUREMENTS').
+
+    `peak_stress` in Pa, `peak_displacement` in mm, `reaction` the force the
+    fixtures hold the part with as a vector in newtons. PartCAD's units are N,
+    mm and MPa, one consistent set: a newton per square millimetre is a
+    megapascal.
+    """
+    return {
+        "peak_von_mises": peak_stress / 1e6,
+        "peak_displacement": peak_displacement,
+        "reaction": sum(component * component for component in reaction) ** 0.5,
+    }
+
+
+def _reaction(forces, fixed_sets):
+    """The force the fixtures hold the part with, as `[x, y, z]` newtons in the part's frame.
+
+    `forces` is CalculiX's `RF` output, node by node. It is the force *at* every
+    node -- the reaction where a node is held, and the load where one is loaded
+    -- so it is summed over the held nodes alone, and each of those once, since
+    the neighbourhoods of two fixed ports can share a node. What comes out
+    balances what the part carries: its loads and its weight, which is what
+    makes `reaction` worth stating a floor for -- a load that landed on nothing
+    is a reaction that comes back short.
+    """
+    held = set()
+    for _name, nodes, _record in fixed_sets:
+        held.update(int(node) for node in nodes)
+    total = [0.0, 0.0, 0.0]
+    for node in held:
+        for axis, value in enumerate((forces.get(node) or [])[:3]):
+            total[axis] += value
+    return total
 
 
 def _summary(peak_stress, peak_displacement, elements, request):
@@ -211,7 +263,11 @@ def _verdict(peak_stress, peak_displacement, request):
 
     The thresholds are parameters of the file type, so a package that knows its
     own material and its own tolerance for movement says so once in its `cae:`
-    section instead of arguing with a default on every part.
+    section instead of arguing with a default on every part. Each finding names
+    the one that decided it, as `limit`: a part that states a `validation:` has
+    replaced these with limits of its own, and PartCAD does not fail it over
+    one of them. A finding that names none -- a port that reached no material --
+    says the numbers cannot be trusted, and fails it all the same.
     """
     findings = []
     yield_strength = float(request.get("yield_strength", 2.5e8))
@@ -227,6 +283,7 @@ def _verdict(peak_stress, peak_displacement, request):
                     "of %.3g MPa." % (peak_stress / 1e6, yield_strength / 1e6)
                 ),
                 "where": "peak von Mises stress",
+                "limit": "yield_strength",
             }
         )
     elif peak_stress > allowable:
@@ -238,6 +295,7 @@ def _verdict(peak_stress, peak_displacement, request):
                     "an allowable %.3g MPa." % (safety_factor, peak_stress / 1e6, allowable / 1e6)
                 ),
                 "where": "peak von Mises stress",
+                "limit": "safety_factor",
             }
         )
 
@@ -251,6 +309,7 @@ def _verdict(peak_stress, peak_displacement, request):
                     % (peak_displacement, float(limit))
                 ),
                 "where": "peak displacement",
+                "limit": "max_displacement",
             }
         )
     return findings
@@ -315,7 +374,9 @@ def _deck(mesh, fixed_sets, loaded_sets, request):
     lines.extend(
         [
             "*NODE FILE",
-            "U",
+            # The reactions too, which the fixtures' share of the answer is
+            # read from (see '_reaction').
+            "U, RF",
             "*EL FILE",
             "S",
             "*END STEP",
