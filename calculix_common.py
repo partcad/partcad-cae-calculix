@@ -28,6 +28,7 @@ import json
 import math
 import os
 import platform
+import re
 import shutil
 import struct
 import subprocess
@@ -480,6 +481,15 @@ def run_ccx(lines, work, name="job"):
     except subprocess.TimeoutExpired as e:
         raise SolverFailed("CalculiX did not finish within an hour") from e
 
+    # ccx says it stopped on standard output and exits 0 all the same, and by
+    # then it may have written a `.frd` of the increments before it gave up -- a
+    # CFD run that diverged leaves one whose velocities are past 1e100. That is
+    # not an answer, so CalculiX's own words are what goes back, ahead of any
+    # attempt to read what it left behind.
+    stopped = stopped_with(completed.stdout)
+    if stopped:
+        raise SolverFailed("CalculiX stopped with an error:\n%s" % stopped)
+
     results = os.path.join(work, name + ".frd")
     if not os.path.isfile(results) or os.path.getsize(results) == 0:
         # ccx reports a diverged or ill-posed problem on stdout and exits 0, so
@@ -488,6 +498,41 @@ def run_ccx(lines, work, name="job"):
         tail = "\n".join(detail[-12:]) if detail else (completed.stderr or "").strip()
         raise SolverFailed("CalculiX produced no results:\n%s" % (tail or "it said nothing"))
     return results
+
+
+# What ccx writes once the whole input has been worked through, and only then.
+FINISHED = "Job finished"
+
+
+def stopped_with(stdout, most=12):
+    """What CalculiX said when it stopped short, or "" if it finished.
+
+    Each `*ERROR` and the lines continuing it -- but only of a run that never
+    said `Job finished`, because not every `*ERROR` ends one. Some are what ccx
+    says as it recovers: `*ERROR in con2phys: too many iterations ... increment
+    is recalculated with a higher shock smoothing` is followed by more
+    increments, and a run that recovered that way and finished has an answer.
+    An error is written as a first line starting `*ERROR` and continuation lines
+    indented under it:
+
+         *ERROR in initialcfd: absolute temperature
+                is nearly zero; maybe absolute zero
+
+    so a block runs from an `*ERROR` line to the first line that is not indented.
+    """
+    if FINISHED in (stdout or ""):
+        return ""
+    lines = []
+    inside = False
+    for line in (stdout or "").splitlines():
+        if line.strip().startswith("*ERROR"):
+            inside = True
+            lines.append(line.strip())
+        elif inside and line.startswith("   ") and line.strip():
+            lines.append(line.strip())
+        else:
+            inside = False
+    return "\n".join(lines[:most])
 
 
 # --------------------------------------------------------------------------- #
@@ -569,10 +614,27 @@ def read_frd(path, blocks):
                 text = line[start : start + VALUE_WIDTH].strip()
                 if not text:
                     break
-                values.append(float(text))
+                values.append(frd_float(text))
             if values:
                 results[current][node] = values
     return results
+
+
+def frd_float(text):
+    """One E12.5 field as a number, including one whose exponent took the `E`'s column.
+
+    Fortran writes an exponent of three digits by dropping the `E`: 1e100 in
+    E12.5 is ` 0.10000+101`, and a run that diverged writes exactly that. Read
+    with `float()` alone, it raised `ValueError` from deep inside the reader, and
+    what the user saw was a traceback rather than a solver that had blown up.
+    """
+    try:
+        return float(text)
+    except ValueError:
+        match = re.match(r"^([+-]?[0-9]*\.?[0-9]*)([+-][0-9]{3})$", text)
+        if not match:
+            raise
+        return float("%se%s" % match.groups())
 
 
 def von_mises(components):
