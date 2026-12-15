@@ -82,6 +82,39 @@ class SolverFailed(Exception):
     """CalculiX ran and did not produce a result, with what it said."""
 
 
+class Misconfigured(Exception):
+    """A parameter of this analysis is not what it has to be, said before anything is meshed or solved."""
+
+
+def numbers(request, required=(), optional=()):
+    """``request`` with the limits it names as numbers: converted once, up front, or refused naming the one that is not.
+
+    ``required`` are ``(key, default)`` pairs: a number, or the default where the
+    key is absent -- not null, which used to judge nothing silently once
+    PartCAD's verdicts were handed it. ``optional`` are keys whose null means no
+    such limit. Anything else that is not a number is refused here, rather than
+    after minutes of meshing and solving, as a traceback from the comparison.
+    """
+    converted = dict(request)
+    for key, default in required:
+        value = request.get(key, default)
+        converted[key] = _number(key, value, "give a number, or leave '%s' out for %s" % (key, default))
+    for key in optional:
+        value = request.get(key)
+        if value is not None:
+            converted[key] = _number(key, value, "give a number, or leave '%s' out for no such limit" % key)
+    return converted
+
+
+def _number(key, value, remedy):
+    if isinstance(value, bool):
+        raise Misconfigured("'%s' is %r, which is not a number: %s" % (key, value, remedy))
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise Misconfigured("'%s' is %r, which is not a number: %s" % (key, value, remedy)) from None
+
+
 def _gmsh():
     """The gmsh module, or raise saying both ways to get one.
 
@@ -479,13 +512,13 @@ def run_ccx(lines, work, name="job"):
             timeout=3600,
         )
     except subprocess.TimeoutExpired as e:
+        # What it printed before it was stopped, written first: a run that
+        # failed is the one whose log a person wants to read.
+        _write_log(work, name, e.stdout, e.stderr)
         raise SolverFailed("CalculiX did not finish within an hour") from e
     # What it printed, beside what it wrote: the solver's log, which a run
     # keeps for an export with the rest (see 'keep').
-    with open(os.path.join(work, name + LOG), "w") as f:
-        f.write(completed.stdout or "")
-        if completed.stderr:
-            f.write(completed.stderr)
+    _write_log(work, name, completed.stdout, completed.stderr)
 
     # ccx says it stopped on standard output and exits 0 all the same, and by
     # then it may have written a `.frd` of the increments before it gave up -- a
@@ -512,16 +545,32 @@ FINISHED = "Job finished"
 # The solver's log, as 'run_ccx' writes it beside the deck.
 LOG = ".log"
 
+
+def _write_log(work, name, stdout, stderr):
+    """What ccx printed, as '<name>.log' beside the deck: standard output, then standard error.
+
+    Text, or the bytes a 'TimeoutExpired' carries whatever 'text=True' said.
+    """
+    with open(os.path.join(work, name + LOG), "w", encoding="utf-8") as f:
+        for part in (stdout, stderr):
+            if isinstance(part, bytes):
+                part = part.decode("utf-8", errors="replace")
+            if part:
+                f.write(part)
+
+
 # What a run leaves that it keeps, for 'pc cae export': each type, as the file
 # type's 'keeps:' in 'partcad.yaml' declares it, and the extension of the file of
-# it CalculiX writes beside the deck - the deck itself, the results, the printed
-# results, the step status, the convergence and what ccx said as it ran. One a
-# run does not write (a '.cvg' of a step with nothing to converge) is not kept,
-# which PartCAD says when it is asked for.
+# it CalculiX writes beside the deck - the deck itself, the results, the step
+# status, the convergence and what ccx said as it ran. One a run does not write
+# (a '.cvg' of a step with nothing to converge) is not kept, which PartCAD says
+# when it is asked for. Not the '.dat': ccx writes one for every run, and it
+# holds what a '*NODE PRINT' or an '*EL PRINT' asks for -- which neither deck
+# here does, so it is always empty, and a type no run ever fills is not one to
+# declare.
 KEPT = (
     ("inp", ".inp"),
     ("frd", ".frd"),
-    ("dat", ".dat"),
     ("sta", ".sta"),
     ("cvg", ".cvg"),
     ("log", LOG),

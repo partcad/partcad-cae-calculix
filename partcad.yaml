@@ -24,15 +24,19 @@
 name: //pub/feature/cae/calculix
 # The release whose sandbox has the record writer and the shared verdicts both
 # scripts import ('cae_support'): what each run keeps, and how its numbers are
-# judged. See 'keeps:' below.
+# judged. See 'keeps:' below. An older one has no such module to import, so
+# this branch reaches the one other packages track only once that release is
+# published.
 partcad: ">=0.10.86"
 desc: |
   Finite element and fluid dynamics analysis, by
   [CalculiX](https://www.calculix.de/).
 
-  `pc cae fea` and `pc cae cfd` run these two by default. The part says what
-  holds it and what it carries; this package meshes it, hands the mesh to
-  CalculiX, and reports back a coloured result model and a list of findings.
+  `pc cae fea` runs `fea` by default; `cfd` runs when it is asked for
+  (`pc cae cfd -i //pub/feature/cae/calculix:cfd`), the default for that being
+  OpenFOAM's. The part says what holds it and what it carries; this package
+  meshes it, hands the mesh to CalculiX, and reports back a coloured result
+  model and a list of findings.
 
 # What both scripts import. Declared for the package rather than repeated on each
 # file type, because it is the same pipeline underneath both of them: mesh with
@@ -99,7 +103,6 @@ cae:
     keeps:
       inp: {desc: "The input deck CalculiX solved: the mesh, the material, the conditions and the step"}
       frd: {desc: "CalculiX's results, node by node, as ParaView and cgx read them"}
-      dat: {desc: "The results CalculiX printed, as text"}
       sta: {desc: "The status of the step, increment by increment"}
       cvg: {desc: "The convergence of the step, where it had anything to converge"}
       log: {desc: "What ccx printed as it ran"}
@@ -188,7 +191,6 @@ cae:
     keeps:
       inp: {desc: "The input deck CalculiX solved: the mesh, the material, the conditions and the step"}
       frd: {desc: "CalculiX's results, node by node - the flow's velocity and pressure - as ParaView and cgx read them"}
-      dat: {desc: "The results CalculiX printed, as text"}
       sta: {desc: "The status of the step, increment by increment"}
       cvg: {desc: "The convergence of the step, where it had anything to converge"}
       log: {desc: "What ccx printed as it ran"}

@@ -147,13 +147,13 @@ pc cae export --fea -t frd -O out :bracket # out/bracket.fea.frd: its results
 | --- | --- |
 | `inp` | the input deck: the mesh, the material, the conditions and the step |
 | `frd` | the results, node by node (displacement, stress and reaction force; a flow's velocity and pressure) |
-| `dat` | the results CalculiX printed, as text |
 | `sta` | the status of the step, increment by increment |
 | `cvg` | the convergence of the step, where it had anything to converge |
 | `log` | what `ccx` printed as it ran |
 
-Each file type declares these under `keeps:` in `partcad.yaml`, so a type it does not keep is refused before
-anything runs, naming the ones it does. A record is cached with the run, so exporting a kept type of a run
+Not the `.dat` CalculiX also writes: it holds what a `*NODE PRINT` or an `*EL PRINT` card asks for, which neither
+deck here has, so it is always empty. Each file type declares these under `keeps:` in `partcad.yaml`, so a type it
+does not keep is refused before anything runs, naming the ones it does. A record is cached with the run, so exporting a kept type of a run
 that has not changed runs nothing. It takes a PartCAD whose sandbox has the record writer and the shared
 verdicts: this package's `partcad:` floor, 0.10.86.
 
@@ -165,6 +165,10 @@ a flow passes `max_velocity` or `max_pressure_drop`; a port reached no material.
 always said, word for word, and carries the numbers that decided it besides (`kind`, `quantity`, `peak`,
 `threshold`, `unit`). One change is deliberate: a peak that is not a finite number - a solver that answered
 NaN - is an error of its own, "its answer cannot be judged", where every check used to pass it.
+
+The limits themselves are read as numbers before anything is meshed, and a run whose limit is not one is
+refused with a sentence naming it: `yield_strength` and `safety_factor` have defaults, so null is not one of
+their values, and a `max_*` left null means no such limit.
 
 ## What it is
 

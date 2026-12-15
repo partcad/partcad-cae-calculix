@@ -1551,19 +1551,21 @@ def test_a_run_keeps_what_calculix_read_and_wrote_by_type(tmp_path):
 
     kept = ccx.keep({"record": str(record)}, str(work))
 
-    assert kept == ["dat", "frd", "inp", "log", "sta"]
+    assert kept == ["frd", "inp", "log", "sta"]
     import json
 
     manifest = json.loads((record / "record.json").read_text())
     assert manifest["kept"] == {
         "inp": ["job.inp"],
         "frd": ["job.frd"],
-        "dat": ["job.dat"],
         "sta": ["job.sta"],
         "log": ["job.log"],
     }
-    for extension in (".inp", ".frd", ".dat", ".sta", ".log"):
+    for extension in (".inp", ".frd", ".sta", ".log"):
         assert (record / ("job" + extension)).read_bytes() == (work / ("job" + extension)).read_bytes()
+    # ccx writes a '.dat' for every run, and it holds only what a print card
+    # asks for, which neither deck has: always empty, so not a type kept.
+    assert not (record / "job.dat").exists()
 
 
 @needs_partcad
@@ -1607,3 +1609,79 @@ def test_partcad_floor_is_the_release_with_records_and_shared_verdicts():
 
     declared = yaml.safe_load(open(os.path.join(os.path.dirname(__file__), "partcad.yaml")))
     assert declared["partcad"] == ">=0.10.86"
+
+
+# --------------------------------------------------------------------------- #
+# Limits refused before anything is meshed (the review of part B)             #
+# --------------------------------------------------------------------------- #
+
+
+def _never_meshed(monkeypatch):
+    def mesh_shape(*args, **kwargs):
+        raise AssertionError("meshed a part whose limits were refused")
+
+    monkeypatch.setattr(ccx, "mesh_shape", mesh_shape)
+
+
+@pytest.mark.parametrize(
+    "limits, named",
+    [
+        ({"yield_strength": None}, "'yield_strength' is None"),
+        ({"safety_factor": "high"}, "'safety_factor' is 'high'"),
+        ({"safety_factor": True}, "'safety_factor' is True"),
+        ({"max_displacement": "a little"}, "'max_displacement' is 'a little'"),
+    ],
+)
+def test_fea_refuses_a_limit_that_is_not_a_number_before_it_meshes(monkeypatch, tmp_path, limits, named):
+    """PartCAD's verdicts take a null limit to mean none: 'yield_strength: null' judged nothing, silently.
+
+    The package converted both itself before it moved onto them, and refused;
+    it does again, once, up front -- a sentence naming the key, not a traceback
+    after minutes of meshing and solving.
+    """
+    import fea_calculix
+
+    _never_meshed(monkeypatch)
+    result = fea_calculix.process(str(tmp_path / "part.fea.glb"), dict({"wrapped": object()}, **limits))
+
+    assert result["success"] is False
+    assert result["exception"].startswith(named + ", which is not a number: give a number, or leave ")
+
+
+def test_fea_reads_a_limit_written_as_text_or_left_out(monkeypatch):
+    """YAML hands '3e8' over as text where it is quoted; a missing key is its default; an optional null is no limit."""
+    import fea_calculix
+
+    request = fea_calculix._limits({"yield_strength": "3e8", "max_displacement": None})
+
+    assert request["yield_strength"] == 3e8
+    assert request["safety_factor"] == 1.5
+    assert request["max_displacement"] is None
+
+
+def test_cfd_refuses_a_limit_that_is_not_a_number_before_it_meshes(monkeypatch, tmp_path):
+    import cfd_calculix
+
+    _never_meshed(monkeypatch)
+    result = cfd_calculix.process(
+        str(tmp_path / "duct.cfd.glb"), {"wrapped": object(), "max_velocity": "fast", "max_pressure_drop": None}
+    )
+
+    assert result["success"] is False
+    assert result["exception"].startswith("'max_velocity' is 'fast', which is not a number")
+
+
+def test_a_run_stopped_by_the_hour_writes_what_ccx_had_printed(tmp_path, monkeypatch):
+    """A run that failed is the one whose log a person wants, and the timeout raised before writing it."""
+    monkeypatch.setattr(ccx, "find_ccx", lambda: "ccx")
+
+    def run(command, cwd, **kwargs):
+        # Bytes, whatever 'text=True' said: what 'TimeoutExpired' carries.
+        raise ccx.subprocess.TimeoutExpired(command, 3600, output=b" STEP 1\n increment 7\n", stderr=b"slow\n")
+
+    monkeypatch.setattr(ccx.subprocess, "run", run)
+
+    with pytest.raises(ccx.SolverFailed, match="within an hour"):
+        ccx.run_ccx(["*NODE"], str(tmp_path))
+
+    assert (tmp_path / "job.log").read_text() == " STEP 1\n increment 7\nslow\n"

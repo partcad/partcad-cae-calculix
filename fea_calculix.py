@@ -76,7 +76,7 @@ INFO = "info"
 def process(path, request):
     try:
         return _analyse(path, request)
-    except (ccx.SolverMissing, ccx.SolverFailed) as e:
+    except (ccx.SolverMissing, ccx.SolverFailed, ccx.Misconfigured) as e:
         # Not a verdict on the part: the machine has no solver, or the solver
         # could not answer. Reported as the sentence it carries, which is what
         # `pc cae` prints and the IDE's FEA tab shows.
@@ -90,6 +90,9 @@ def _analyse(path, request):
     shape = request.get("wrapped")
     if shape is None:
         raise ccx.SolverFailed("No shape was handed to the analysis")
+    # The limits the numbers are judged against, as numbers from here on, or
+    # refused now: PartCAD's verdicts take a null limit to mean none.
+    request = _limits(request)
 
     mesh = ccx.mesh_shape(shape, request.get("mesh_size", 0.05), request.get("mesh_order", 2))
 
@@ -216,6 +219,18 @@ def _summary(peak_stress, peak_displacement, elements, request):
         share,
         peak_displacement,
         elements,
+    )
+
+
+def _limits(request):
+    """``request`` with its limits as numbers ('calculix_common.numbers').
+
+    The two the allowable stress is made of, and the movement allowed.
+    """
+    return ccx.numbers(
+        request,
+        required=(("yield_strength", 2.5e8), ("safety_factor", 1.5)),
+        optional=("max_displacement",),
     )
 
 

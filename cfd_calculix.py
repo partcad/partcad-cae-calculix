@@ -44,7 +44,7 @@ INFO = "info"
 def process(path, request):
     try:
         return _analyse(path, request)
-    except (ccx.SolverMissing, ccx.SolverFailed) as e:
+    except (ccx.SolverMissing, ccx.SolverFailed, ccx.Misconfigured) as e:
         return ccx.failed(e)
 
 
@@ -55,6 +55,9 @@ def _analyse(path, request):
     shape = request.get("wrapped")
     if shape is None:
         raise ccx.SolverFailed("No shape was handed to the analysis")
+    # The limits the numbers are judged against, as numbers from here on, or
+    # refused now rather than after the solver ran.
+    request = ccx.numbers(request, optional=("max_velocity", "max_pressure_drop"))
 
     # First order and nothing else: CalculiX's CFD solver takes linear elements.
     mesh = ccx.mesh_shape(shape, request.get("mesh_size", 0.05), 1)
