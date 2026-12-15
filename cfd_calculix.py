@@ -42,9 +42,12 @@ INFO = "info"
 
 
 def process(path, request):
+    # PartCAD's half of a run: the one conversion of its limits ('Misconfigured'
+    # refuses what is no limit), its verdicts and its record writer.
+    support = ccx.shared()
     try:
         return _analyse(path, request)
-    except (ccx.SolverMissing, ccx.SolverFailed, ccx.Misconfigured) as e:
+    except (ccx.SolverMissing, ccx.SolverFailed, support.Misconfigured) as e:
         return ccx.failed(e)
 
 
@@ -57,7 +60,7 @@ def _analyse(path, request):
         raise ccx.SolverFailed("No shape was handed to the analysis")
     # The limits the numbers are judged against, as numbers from here on, or
     # refused now rather than after the solver ran.
-    request = ccx.numbers(request, optional=("max_velocity", "max_pressure_drop"))
+    request = ccx.shared().numbers(request, optional=("max_velocity", "max_pressure_drop"))
 
     # First order and nothing else: CalculiX's CFD solver takes linear elements.
     mesh = ccx.mesh_shape(shape, request.get("mesh_size", 0.05), 1)
@@ -196,6 +199,9 @@ def _result(kept, mesh, fields, pressures, peak_speed, request, notes):
             quantity="speed",
             name="speed allowed",
             at=[float(c) for c in mesh.coordinates[int(np.argmax(speeds))]],
+            # Over every node: a wall holds the fluid still, so the fastest is
+            # never on the surface the result draws, and the legend says so.
+            where="inside the flow",
         )
     if "velocity" in {found["name"] for found in result.fields}:
         result.default("velocity")

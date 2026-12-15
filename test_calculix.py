@@ -31,47 +31,12 @@ import pytest
 
 import calculix_common as ccx
 
-
-def _partcad_wrappers():
-    """Where PartCAD's 'cae_support' and record writer are: '$PARTCAD_WRAPPERS', or the 'partcad' installed here.
-
-    A run finds them on its path, in the sandbox; these tests of the verdicts
-    and of what a run keeps need them too, and nothing else here does.
-    """
-    import importlib.util
-
-    named = os.environ.get("PARTCAD_WRAPPERS")
-    if named:
-        return named
-    spec = importlib.util.find_spec("partcad")
-    for location in (spec.submodule_search_locations or []) if spec else []:
-        return os.path.join(location, "wrappers")
-    return None
-
-
-_WRAPPERS = _partcad_wrappers()
-if _WRAPPERS and os.path.isfile(os.path.join(_WRAPPERS, "cae_support.py")) and _WRAPPERS not in sys.path:
-    sys.path.append(_WRAPPERS)
 try:
-    import cae_support
-
-    _SHARED = hasattr(cae_support, "stress") and hasattr(cae_support, "Record")
-except ImportError:
-    _SHARED = False
-# This package's 'partcad:' floor is the release with both; these tests need one too.
-needs_partcad = pytest.mark.skipif(
-    not _SHARED, reason="needs PartCAD's cae_support with its verdicts: install partcad, or set PARTCAD_WRAPPERS"
-)
-# And the result record - its writer, and the reader PartCAD colours it with.
-try:
+    # PartCAD's reader of a result, from the wrappers 'conftest.py' puts on the
+    # path. The tests that read one are marked 'record', and skip without it.
     import cae_result
-
-    _RESULT = _SHARED and hasattr(cae_support.Record, "result")
 except ImportError:
-    _RESULT = False
-needs_result = pytest.mark.skipif(
-    not _RESULT, reason="needs PartCAD's result record (record.Result, cae_result): install partcad 0.10.96 or later"
-)
+    cae_result = None
 
 # --------------------------------------------------------------------------- #
 # Finding the solver                                                          #
@@ -696,6 +661,7 @@ def test_each_analysis_defines_the_entry_point_partcad_calls(module_name):
     assert module.process.__code__.co_varnames[:2] == ("path", "request")
 
 
+@pytest.mark.record
 @pytest.mark.parametrize("module_name", ["fea_calculix", "cfd_calculix"])
 def test_a_missing_shape_is_reported_rather_than_raised(module_name, tmp_path):
     """PartCAD's wrapper wants a dict back, not an exception."""
@@ -1123,7 +1089,7 @@ def test_a_node_two_fixtures_share_is_counted_once(tmp_path):
         ({"max_displacement": 0.5}, 1.0e6, 0.6, "max_displacement"),
     ],
 )
-@needs_partcad
+@pytest.mark.record
 def test_every_finding_of_a_threshold_names_it(request_, peak_stress, peak_displacement, limit):
     """What lets a part's own 'validation:' replace it: PartCAD does not fail a validated part over a 'limit'."""
     import fea_calculix
@@ -1132,7 +1098,7 @@ def test_every_finding_of_a_threshold_names_it(request_, peak_stress, peak_displ
     assert [finding["limit"] for finding in findings] == [limit]
 
 
-@needs_partcad
+@pytest.mark.record
 def test_a_flow_threshold_s_finding_names_it_too():
     import cfd_calculix
 
@@ -1140,7 +1106,7 @@ def test_a_flow_threshold_s_finding_names_it_too():
     assert [finding["limit"] for finding in findings] == ["max_velocity", "max_pressure_drop"]
 
 
-@needs_result
+@pytest.mark.record
 def test_a_bar_pulled_at_one_end_is_held_with_what_it_carries(tmp_path):
     """End to end, where there is a solver and a mesher: the reaction balances the load, by equilibrium.
 
@@ -1271,7 +1237,7 @@ _AS_IT_WROTE = [
 ]
 
 
-@needs_partcad
+@pytest.mark.record
 @pytest.mark.parametrize("analysis, numbers, written", _AS_IT_WROTE)
 def test_partcad_s_verdicts_say_what_this_package_did(analysis, numbers, written):
     import cfd_calculix
@@ -1284,7 +1250,7 @@ def test_partcad_s_verdicts_say_what_this_package_did(analysis, numbers, written
         assert finding["kind"] and "threshold" in finding
 
 
-@needs_partcad
+@pytest.mark.record
 def test_a_port_near_no_material_is_said_as_this_package_said_it():
     found = ccx.nothing_near({"port": "hook"})
     assert (found["severity"], found["message"], found["where"]) == (
@@ -1295,7 +1261,7 @@ def test_a_port_near_no_material_is_said_as_this_package_said_it():
     )
 
 
-@needs_partcad
+@pytest.mark.record
 @pytest.mark.parametrize("analysis", ["fea", "cfd"])
 def test_a_peak_that_is_not_a_number_cannot_be_judged(analysis):
     """A deliberate change of verdict, made in every package as it moves onto PartCAD's: NaN passed every check."""
@@ -1321,7 +1287,7 @@ def _a_run(work, name="job", written=(".inp", ".frd", ".dat", ".sta", ".log")):
             f.write("what ccx wrote as %s\n" % extension)
 
 
-@needs_partcad
+@pytest.mark.record
 def test_a_run_keeps_what_calculix_read_and_wrote_by_type(tmp_path):
     work, record = tmp_path / "work", tmp_path / "record"
     work.mkdir()
@@ -1346,7 +1312,7 @@ def test_a_run_keeps_what_calculix_read_and_wrote_by_type(tmp_path):
     assert not (record / "job.dat").exists()
 
 
-@needs_partcad
+@pytest.mark.record
 def test_without_a_record_nothing_is_kept(tmp_path):
     """Run outside PartCAD, or by one that asked for no record: the run is as it was."""
     _a_run(str(tmp_path))
@@ -1382,11 +1348,19 @@ def test_the_solver_s_log_is_written_beside_the_deck(tmp_path, monkeypatch):
     assert (tmp_path / "job.log").read_text() == " Job finished\n"
 
 
-def test_partcad_floor_is_the_release_with_records_and_shared_verdicts():
+def test_partcad_floor_is_one_lower_bound_set_when_partcad_s_change_is_released():
+    """The release with what this needs is the one PartCAD's change is merged as, and is set then, as the last step.
+
+    Until then the floor is one a checkout of that change satisfies, and no
+    number here pins it: a number in a test is one more place to forget.
+    """
     import yaml
 
-    declared = yaml.safe_load(open(os.path.join(os.path.dirname(__file__), "partcad.yaml")))
-    assert declared["partcad"] == ">=0.10.96"
+    with open(os.path.join(os.path.dirname(__file__), "partcad.yaml"), encoding="utf-8") as f:
+        text = f.read()
+    assert re.fullmatch(r">=\d+\.\d+\.\d+", yaml.safe_load(text)["partcad"])
+    said = " ".join(line.lstrip("# ") for line in text[: text.index("\npartcad:")].splitlines()[-8:])
+    assert "set when PartCAD's change is released" in " ".join(said.split())
 
 
 # --------------------------------------------------------------------------- #
@@ -1401,6 +1375,7 @@ def _never_meshed(monkeypatch):
     monkeypatch.setattr(ccx, "mesh_shape", mesh_shape)
 
 
+@pytest.mark.record
 @pytest.mark.parametrize(
     "limits, named",
     [
@@ -1430,6 +1405,7 @@ def test_fea_refuses_a_limit_that_is_not_a_number_before_it_meshes(monkeypatch, 
     assert result["exception"].startswith(named + ", which is not a number: give a number, or leave ")
 
 
+@pytest.mark.record
 @pytest.mark.parametrize(
     "limits, said",
     [
@@ -1452,6 +1428,7 @@ def test_fea_refuses_a_safety_factor_of_nought_or_less_and_an_infinite_limit_bef
     assert result["exception"].startswith(said)
 
 
+@pytest.mark.record
 def test_cfd_refuses_a_nan_limit_before_it_meshes(monkeypatch, tmp_path):
     import cfd_calculix
 
@@ -1462,6 +1439,7 @@ def test_cfd_refuses_a_nan_limit_before_it_meshes(monkeypatch, tmp_path):
     assert result["exception"].startswith("'max_velocity' is '.nan', which is not a number")
 
 
+@pytest.mark.record
 def test_fea_reads_a_limit_written_as_text_or_left_out(monkeypatch):
     """YAML hands '3e8' over as text where it is quoted; a missing key is its default; an optional null is no limit."""
     import fea_calculix
@@ -1473,6 +1451,7 @@ def test_fea_reads_a_limit_written_as_text_or_left_out(monkeypatch):
     assert request["max_displacement"] is None
 
 
+@pytest.mark.record
 def test_cfd_refuses_a_limit_that_is_not_a_number_before_it_meshes(monkeypatch, tmp_path):
     import cfd_calculix
 
@@ -1537,7 +1516,7 @@ def _written_result(tmp_path, fill):
     return cae_result.load((record / "result.glb").read_bytes())
 
 
-@needs_result
+@pytest.mark.record
 def test_fea_hands_over_von_mises_the_displacement_and_the_stress_tensor_in_mpa_and_mm(tmp_path):
     import fea_calculix
 
@@ -1570,7 +1549,7 @@ def test_fea_hands_over_von_mises_the_displacement_and_the_stress_tensor_in_mpa_
     assert numbers == pytest.approx([0.2, 0.0, -0.4], rel=1e-5)
 
 
-@needs_result
+@pytest.mark.record
 def test_fea_s_limits_are_the_allowable_stress_and_the_movement_allowed_with_their_peaks(tmp_path):
     import fea_calculix
 
@@ -1591,7 +1570,7 @@ def test_fea_s_limits_are_the_allowable_stress_and_the_movement_allowed_with_the
     assert (moved["field"], moved["threshold"], moved["peak"], moved["held"]) == ("displacement", 1.0, 1.1, False)
 
 
-@needs_result
+@pytest.mark.record
 def test_a_safety_factor_of_one_is_the_yield_strength_itself():
     import fea_calculix
 
@@ -1599,7 +1578,7 @@ def test_a_safety_factor_of_one_is_the_yield_strength_itself():
     assert fea_calculix._allowable_name({"safety_factor": 2.0}) == "yield strength over a safety factor of 2"
 
 
-@needs_result
+@pytest.mark.record
 def test_a_field_with_a_value_that_is_not_finite_is_left_out_and_said(tmp_path):
     import fea_calculix
 
@@ -1619,7 +1598,7 @@ def test_a_field_with_a_value_that_is_not_finite_is_left_out_and_said(tmp_path):
     assert loaded.limits == []
 
 
-@needs_result
+@pytest.mark.record
 def test_a_node_calculix_wrote_nothing_for_is_said(tmp_path):
     import fea_calculix
 
@@ -1629,7 +1608,7 @@ def test_a_node_calculix_wrote_nothing_for_is_said(tmp_path):
     assert notes == ["CalculiX wrote no 'DISP' at 1 of 5 nodes: the result has nought there"]
 
 
-@needs_result
+@pytest.mark.record
 def test_cfd_hands_over_the_velocity_and_an_absolute_pressure(tmp_path):
     import cfd_calculix
 
@@ -1650,9 +1629,12 @@ def test_cfd_hands_over_the_velocity_and_an_absolute_pressure(tmp_path):
     assert cae_result.scalars(loaded, "pressure", 0) == pytest.approx([1e5 + 1000.0 * n for n in range(1, 6)])
     (limit,) = loaded.limits
     assert (limit["field"], limit["threshold"], limit["peak"], limit["held"]) == ("velocity", 0.4, 0.5, False)
+    # Over every node, where a wall holds the fluid still: never on the surface
+    # drawn, and the legend says where it is instead.
+    assert limit["where"] == "inside the flow"
 
 
-@needs_result
+@pytest.mark.record
 def test_a_result_is_refused_without_a_record_to_write_it_into(tmp_path):
     with pytest.raises(ccx.SolverFailed, match="no record to write its result into"):
         ccx.keep({}, str(tmp_path), result=lambda kept: None)

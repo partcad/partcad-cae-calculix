@@ -4,15 +4,20 @@
 # and pulled at the other, whose reaction has to balance its load and whose
 # result has to hold the peak it measured.
 #
-# `image.yml` builds the runtime and does nothing else; until this, no test of
-# this package ran anywhere but on a contributor's machine.
+# They run INSIDE the image this package builds - the one `partcad.yaml` pins,
+# `<tag>-amd64` as PartCAD pulls it, and built here from the Dockerfile where a
+# change to the image means it is not published yet - so the solver the
+# end-to-end tests run is the one a run of PartCAD's runs, and they run rather
+# than skip. `image.yml` builds and publishes that image; this tests in it.
 #
 # PartCAD's half of a run -- its verdicts, its record writer and the result
 # record (`cae_support`, `record` and `cae_result`, in its wrappers) -- is read
 # from a checkout of PartCAD, `devel` unless the repository variable
 # `PARTCAD_REF` names another ref: a change there that moves the contract fails
-# here before it is released. A PartCAD without the result record skips the
-# tests that need it, and says so.
+# here before it is released. A test that needs the result record skips, with
+# one reason, on a PartCAD without it; the job's summary says how many ran
+# against the record, and the job fails if none did while the PartCAD it read
+# has the record (`conftest.py`).
 name: Test
 
 on:
@@ -31,6 +36,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  IMAGE: ghcr.io/partcad/partcad-cae-calculix
+  PYTHON_VERSION: "3.11"
+
 jobs:
   pytest:
     runs-on: ubuntu-24.04
@@ -45,23 +54,38 @@ jobs:
           path: partcad
           sparse-checkout: src/partcad/wrappers
 
-      - uses: actions/setup-python@v5
-        with:
-          # What the image runs, and this package declares no other.
-          python-version: "3.11"
-
-      - name: Install
+      - name: The image this package pins, to test in
+        id: image
+        env:
+          PYTHON_VERSION: ${{ env.PYTHON_VERSION }}
         run: |
           set -e
-          # CalculiX itself, so that the run end to end is run rather than skipped.
-          sudo apt-get update
-          sudo apt-get install -y calculix-ccx
-          python -m pip install --upgrade pip
-          # What the scripts import (`pythonRequirements`), what the tests read
-          # the declaration with, and build123d for the bar the end-to-end run solves.
-          python -m pip install pytest pyyaml numpy gmsh build123d
+          PINNED="${IMAGE}:$(./image-tag.sh)-amd64"
+          if docker pull "${PINNED}"; then
+            echo "Testing in ${PINNED}, as published."
+          else
+            echo "${PINNED} is not published (this changes the image): building it here to test in."
+            docker build --build-arg "PYTHON_VERSION=${PYTHON_VERSION}" --build-arg ARCH=amd64 --tag "${PINNED}" .
+          fi
+          echo "IMAGE=${PINNED}" >> "${GITHUB_OUTPUT}"
 
-      - name: Run the tests
+      - name: Run the tests in it
         env:
-          PARTCAD_WRAPPERS: ${{ github.workspace }}/partcad/src/partcad/wrappers
-        run: pytest -v -rs test_calculix.py
+          PINNED: ${{ steps.image.outputs.IMAGE }}
+          PYTHON_VERSION: ${{ env.PYTHON_VERSION }}
+        run: |
+          set +e
+          # As root, so that what the tests need beside the solver can be put
+          # into the image's interpreter for this run alone: pytest, what they
+          # read the declaration with, numpy, and build123d for the bar it solves. And the Python version
+          # `image-tag.sh` hashes, which the image sets to its own full one.
+          docker run --rm --user root \
+            --volume "${PWD}:/work" --workdir /work \
+            --env PARTCAD_WRAPPERS=/work/partcad/src/partcad/wrappers \
+            --env GITHUB_STEP_SUMMARY=/work/.test-summary.md \
+            --env PYTHON_VERSION="${PYTHON_VERSION}" \
+            --entrypoint /bin/sh "${PINNED}" -c \
+            'python3 -m pip install --quiet --root-user-action=ignore pytest pyyaml numpy build123d && python3 -m pytest -v -rs test_calculix.py'
+          STATUS=$?
+          cat .test-summary.md >> "${GITHUB_STEP_SUMMARY}" 2>/dev/null
+          exit "${STATUS}"

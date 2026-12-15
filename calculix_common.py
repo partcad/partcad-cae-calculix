@@ -74,54 +74,6 @@ class SolverFailed(Exception):
     """CalculiX ran and did not produce a result, with what it said."""
 
 
-class Misconfigured(Exception):
-    """A parameter of this analysis is not what it has to be, said before anything is meshed or solved."""
-
-
-def numbers(request, required=(), optional=(), positive=()):
-    """``request`` with the limits it names as numbers: converted once, up front, or refused naming the one that is not.
-
-    ``required`` are ``(key, default)`` pairs: a number, or the default where the
-    key is absent -- not null, which used to judge nothing silently once
-    PartCAD's verdicts were handed it. ``optional`` are keys whose null means no
-    such limit. Anything else that is not a number is refused here, rather than
-    after minutes of meshing and solving, as a traceback from the comparison --
-    NaN among them ('.nan', "nan"), which every comparison answers no to and
-    so judges nothing, and an infinity, which is no limit either. ``positive``
-    are keys whose number has to be above nought: a safety factor of 0 or less
-    is no factor a stress can be held to.
-    """
-    converted = dict(request)
-    for key, default in required:
-        value = request.get(key, default)
-        converted[key] = _number(
-            key, value, "give a number, or leave '%s' out for %s" % (key, default), key in positive
-        )
-    for key in optional:
-        value = request.get(key)
-        if value is not None:
-            converted[key] = _number(
-                key, value, "give a number, or leave '%s' out for no such limit" % key, key in positive
-            )
-    return converted
-
-
-def _number(key, value, remedy, positive=False):
-    if isinstance(value, bool):
-        raise Misconfigured("'%s' is %r, which is not a number: %s" % (key, value, remedy))
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        raise Misconfigured("'%s' is %r, which is not a number: %s" % (key, value, remedy)) from None
-    if math.isnan(number):
-        raise Misconfigured("'%s' is %r, which is not a number: %s" % (key, value, remedy))
-    if math.isinf(number):
-        raise Misconfigured("'%s' is %r, which is not a finite number: %s" % (key, value, remedy))
-    if positive and number <= 0:
-        raise Misconfigured("'%s' is %r, which is not a number above 0: %s" % (key, value, remedy))
-    return number
-
-
 def _gmsh():
     """The gmsh module, or raise saying both ways to get one.
 

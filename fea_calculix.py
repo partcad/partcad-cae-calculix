@@ -78,9 +78,12 @@ INFO = "info"
 
 
 def process(path, request):
+    # PartCAD's half of a run: the one conversion of its limits, which refuses
+    # what is no limit ('Misconfigured'), its verdicts and its record writer.
+    support = ccx.shared()
     try:
         return _analyse(path, request)
-    except (ccx.SolverMissing, ccx.SolverFailed, ccx.Misconfigured) as e:
+    except (ccx.SolverMissing, ccx.SolverFailed, support.Misconfigured) as e:
         # Not a verdict on the part: the machine has no solver, or the solver
         # could not answer. Reported as the sentence it carries, which is what
         # `pc cae` prints and the IDE's FEA tab shows.
@@ -281,11 +284,11 @@ def _summary(peak_stress, peak_displacement, elements, request):
 
 
 def _limits(request):
-    """``request`` with its limits as numbers ('calculix_common.numbers').
+    """``request`` with its limits as numbers: PartCAD's one conversion ('cae_support.numbers').
 
     The two the allowable stress is made of, and the movement allowed.
     """
-    return ccx.numbers(
+    return ccx.shared().numbers(
         request,
         required=(("yield_strength", 2.5e8), ("safety_factor", 1.5)),
         optional=("max_displacement",),

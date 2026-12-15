@@ -156,7 +156,12 @@ deck here has, so it is always empty. Each file type declares these under `keeps
 does not keep is refused before anything runs, naming the ones it does. A record is cached with the run, so exporting a kept type of a run
 that has not changed runs nothing. So does `-t vtu`, which CalculiX does not write: PartCAD writes it from the
 result. It takes a PartCAD whose sandbox has the record writer, the result record and the shared verdicts: this
-package's `partcad:` floor, 0.10.96.
+package's `partcad:` floor, the release PartCAD's change is merged as.
+
+Every file is kept as CalculiX wrote it, and none of them names the machine or the directory the run was in:
+`log` says which build of `ccx` ran, how many processors it used and how long it took, and `frd` the date and
+time it was written (CalculiX leaves its user and host fields blank). `inp` is what this package wrote, and
+names its mesh and sets by number, never by path.
 
 ### How its numbers are judged
 
