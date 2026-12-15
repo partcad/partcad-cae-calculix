@@ -231,6 +231,8 @@ def _limits(request):
         request,
         required=(("yield_strength", 2.5e8), ("safety_factor", 1.5)),
         optional=("max_displacement",),
+        # A stress is held to the yield strength over it: 0 or less is no factor.
+        positive=("safety_factor",),
     )
 
 

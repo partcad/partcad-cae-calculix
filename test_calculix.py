@@ -1630,6 +1630,10 @@ def _never_meshed(monkeypatch):
         ({"safety_factor": "high"}, "'safety_factor' is 'high'"),
         ({"safety_factor": True}, "'safety_factor' is True"),
         ({"max_displacement": "a little"}, "'max_displacement' is 'a little'"),
+        # S5 of the review: NaN passed, and every comparison with it says no - nothing was judged.
+        ({"yield_strength": float("nan")}, "'yield_strength' is nan"),
+        ({"yield_strength": "nan"}, "'yield_strength' is 'nan'"),
+        ({"max_displacement": "NaN"}, "'max_displacement' is 'NaN'"),
     ],
 )
 def test_fea_refuses_a_limit_that_is_not_a_number_before_it_meshes(monkeypatch, tmp_path, limits, named):
@@ -1646,6 +1650,38 @@ def test_fea_refuses_a_limit_that_is_not_a_number_before_it_meshes(monkeypatch, 
 
     assert result["success"] is False
     assert result["exception"].startswith(named + ", which is not a number: give a number, or leave ")
+
+
+@pytest.mark.parametrize(
+    "limits, said",
+    [
+        ({"safety_factor": 0}, "'safety_factor' is 0, which is not a number above 0: give a number, or leave "),
+        ({"safety_factor": -1.5}, "'safety_factor' is -1.5, which is not a number above 0: give a number, or leave "),
+        ({"safety_factor": "0"}, "'safety_factor' is '0', which is not a number above 0: give a number, or leave "),
+        ({"yield_strength": "inf"}, "'yield_strength' is 'inf', which is not a finite number: give a number, or "),
+    ],
+)
+def test_fea_refuses_a_safety_factor_of_nought_or_less_and_an_infinite_limit_before_it_meshes(
+    monkeypatch, tmp_path, limits, said
+):
+    """S5: a safety factor of 0 or below is no factor a stress can be held to; it was divided by max(f, 1e-9)."""
+    import fea_calculix
+
+    _never_meshed(monkeypatch)
+    result = fea_calculix.process(str(tmp_path / "part.fea.glb"), dict({"wrapped": object()}, **limits))
+
+    assert result["success"] is False
+    assert result["exception"].startswith(said)
+
+
+def test_cfd_refuses_a_nan_limit_before_it_meshes(monkeypatch, tmp_path):
+    import cfd_calculix
+
+    _never_meshed(monkeypatch)
+    result = cfd_calculix.process(str(tmp_path / "duct.cfd.glb"), {"wrapped": object(), "max_velocity": ".nan"})
+
+    assert result["success"] is False
+    assert result["exception"].startswith("'max_velocity' is '.nan', which is not a number")
 
 
 def test_fea_reads_a_limit_written_as_text_or_left_out(monkeypatch):
