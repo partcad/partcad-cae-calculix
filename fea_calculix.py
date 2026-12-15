@@ -16,9 +16,12 @@ What PartCAD hands over is in the request:
                    and which of the two named it
     <parameters>   everything declared on the `fea:` file type in partcad.yaml
 
-and what goes back is a coloured glTF at `path`, plus `findings`: what the
-analysis has to say about the part, and `measurements`: the numbers it arrived
-at, under PartCAD's names and in its units --
+and what goes back is the result in the run's record, as values -- von Mises
+stress, the displacement vector and the stress tensor at every node, with the
+limits they were judged against -- which PartCAD colours and writes the model
+at `path` from, plus `findings`: what the analysis has to say about the part,
+and `measurements`: the numbers it arrived at, under PartCAD's names and in its
+units --
 
     peak_von_mises      MPa   the highest von Mises stress anywhere in the part
     peak_displacement   mm    the furthest any point of the part moves
@@ -54,6 +57,7 @@ mean something:
   hold nothing still answers with nonsense rather than with an error.
 """
 
+import math
 import os
 import sys
 import tempfile
@@ -132,23 +136,21 @@ def _analyse(path, request):
             raise ccx.SolverFailed("CalculiX produced no stresses: the analysis did not converge")
 
         stress_field = ccx.field_per_node(mesh, stress)
-        ccx.write_glb(
-            path,
-            mesh.coordinates,
-            mesh.surface_triangles(),
-            stress_field,
-            low=0.0,
-            high=_top(request),
-            cells=mesh.corner_cells(),
-        )
+        peak_stress = float(np.max(stress_field))
+        # Displacement comes back in metres, like everything else in the deck; a
+        # reader thinks in millimetres.
+        peak_displacement = max(displacement.values(), default=0.0) * ccx.MM_PER_M
+        notes = []
         # What CalculiX read and wrote, kept for 'pc cae export' before the
-        # working directory goes (see 'calculix_common.keep').
-        ccx.keep(request, work)
-
-    peak_stress = float(np.max(stress_field))
-    # Displacement comes back in metres, like everything else in the deck; a
-    # reader thinks in millimetres.
-    peak_displacement = max(displacement.values(), default=0.0) * ccx.MM_PER_M
+        # working directory goes, and what it worked out, as values, which
+        # PartCAD colours (see 'calculix_common.keep').
+        ccx.keep(
+            request,
+            work,
+            result=lambda kept: _result(
+                kept, mesh, fields, stress_field, peak_stress, peak_displacement, request, notes
+            ),
+        )
 
     reaction = _reaction(fields["FORC"], fixed_sets)
 
@@ -165,8 +167,64 @@ def _analyse(path, request):
         # than a warning, which PartCAD logs as INFO: a run that found nothing
         # asks nothing of its reader, and whatever is wrong is a finding above.
         # A PartCAD older than the one that reads 'notes' leaves it unsaid.
-        "notes": [_summary(peak_stress, peak_displacement, len(mesh.elements), request)],
+        "notes": [_summary(peak_stress, peak_displacement, len(mesh.elements), request)] + notes,
     }
+
+
+def _result(kept, mesh, fields, stress_field, peak_stress, peak_displacement, request, notes):
+    """What this run worked out, into its record: von Mises, the displacement vector and the stress tensor, per node.
+
+    In the units a reader thinks in - MPa and millimetres - and with the limits
+    each was judged against, so that a picture says "peaks at 120 MPa, under
+    its 167 MPa" with the numbers the verdict was made of. Von Mises is what a
+    picture shows unless it is asked for another.
+    """
+    import numpy as np
+
+    result = ccx.result_of(kept, mesh)
+    total = len(mesh.node_ids)
+    ccx.put_field(result, notes, "von_mises", stress_field / 1e6, unit="MPa", quantity="von Mises stress")
+    moved, missing = ccx.per_node(mesh, fields["DISP"], 3, ccx.MM_PER_M)
+    if missing:
+        notes.append(ccx.missing_note("DISP", missing, total))
+    ccx.put_field(result, notes, "displacement", moved, unit="mm", kind="vector")
+    tensor, missing = ccx.per_node(mesh, fields["STRESS"], 6, 1e-6)
+    if missing:
+        notes.append(ccx.missing_note("STRESS", missing, total))
+    # CalculiX writes SXX, SYY, SZZ, SXY, SYZ, SZX: the record's order.
+    ccx.put_field(result, notes, "stress", tensor, unit="MPa", kind="tensor", quantity="stress")
+    allowable = _allowable(request)
+    if allowable > 0 and math.isfinite(peak_stress):
+        at = mesh.coordinates[int(np.argmax(stress_field))]
+        result.limit(
+            "von_mises",
+            threshold=allowable / 1e6,
+            peak=peak_stress / 1e6,
+            unit="MPa",
+            quantity="von Mises stress",
+            name=_allowable_name(request),
+            at=[float(c) for c in at],
+        )
+    limit = request.get("max_displacement")
+    if limit is not None and math.isfinite(peak_displacement):
+        result.limit(
+            "displacement",
+            threshold=float(limit),
+            peak=peak_displacement,
+            unit="mm",
+            quantity="displacement",
+            name="displacement allowed",
+        )
+    if "von_mises" in {found["name"] for found in result.fields}:
+        result.default("von_mises")
+
+
+def _allowable_name(request):
+    """How the allowable stress is said in a legend: the yield strength, over a safety factor where there is one."""
+    factor = float(request.get("safety_factor", 1.5))
+    if factor == 1:
+        return "yield strength"
+    return "yield strength over a safety factor of %g" % factor
 
 
 def _measurements(peak_stress, peak_displacement, reaction):
@@ -241,32 +299,6 @@ def _allowable(request):
     yield_strength = float(request.get("yield_strength", 2.5e8))
     safety_factor = float(request.get("safety_factor", 1.5))
     return yield_strength / max(safety_factor, 1e-9)
-
-
-def _flag(value):
-    """A yes or a no, however a configuration wrote it."""
-    if isinstance(value, str):
-        return value.strip().lower() in ("1", "true", "yes", "on")
-    return bool(value)
-
-
-def _top(request):
-    """The stress the top of the colour ramp stands for: the allowable one, or None for this run's own peak.
-
-    Against its own peak, every run's hottest node is the same red, which is the
-    picture that shows *where* a part is loaded -- and the one in which a part
-    of steel and the same part of PLA look identical. Against the allowable
-    stress, red means "at what this part is held to" and anything past it stays
-    red: the same part looks cooler for being stronger, and two runs read on one
-    scale. The allowable is the `yield_strength` and `safety_factor` this run is
-    handed, whoever stated them: the package, the part, the run, this
-    implementation's default, or -- where PartCAD fills it -- the part's material.
-    """
-    if not _flag(request.get("scale_to_allowable", False)):
-        return None
-    allowable = _allowable(request)
-    # Nothing to scale against: the run's own peak, rather than one colour.
-    return allowable if allowable > 0 else None
 
 
 def _verdict(peak_stress, peak_displacement, request):

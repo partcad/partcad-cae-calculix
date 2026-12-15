@@ -1,0 +1,67 @@
+# What this package's tests check: the `.frd` reader, the deck, the mesh's
+# surface and volume, the verdicts, what a run keeps, the result it hands
+# PartCAD as values -- and one run of CalculiX end to end, a bar held at one end
+# and pulled at the other, whose reaction has to balance its load and whose
+# result has to hold the peak it measured.
+#
+# `image.yml` builds the runtime and does nothing else; until this, no test of
+# this package ran anywhere but on a contributor's machine.
+#
+# PartCAD's half of a run -- its verdicts, its record writer and the result
+# record (`cae_support`, `record` and `cae_result`, in its wrappers) -- is read
+# from a checkout of PartCAD, `devel` unless the repository variable
+# `PARTCAD_REF` names another ref: a change there that moves the contract fails
+# here before it is released. A PartCAD without the result record skips the
+# tests that need it, and says so.
+name: Test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  schedule:
+    - cron: "0 5 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: PartCAD's wrappers
+        uses: actions/checkout@v5
+        with:
+          repository: partcad/partcad
+          ref: ${{ vars.PARTCAD_REF || 'devel' }}
+          path: partcad
+          sparse-checkout: src/partcad/wrappers
+
+      - uses: actions/setup-python@v5
+        with:
+          # What the image runs, and this package declares no other.
+          python-version: "3.11"
+
+      - name: Install
+        run: |
+          set -e
+          # CalculiX itself, so that the run end to end is run rather than skipped.
+          sudo apt-get update
+          sudo apt-get install -y calculix-ccx
+          python -m pip install --upgrade pip
+          # What the scripts import (`pythonRequirements`), what the tests read
+          # the declaration with, and build123d for the bar the end-to-end run solves.
+          python -m pip install pytest pyyaml numpy gmsh build123d
+
+      - name: Run the tests
+        env:
+          PARTCAD_WRAPPERS: ${{ github.workspace }}/partcad/src/partcad/wrappers
+        run: pytest -v -rs test_calculix.py

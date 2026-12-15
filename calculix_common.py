@@ -12,9 +12,9 @@ lives here:
     the shape  -->  gmsh  -->  nodes and elements
     a port     -->  the nodes within a radius of it  -->  a CalculiX node set
     a deck     -->  ccx   -->  a .frd file
-    a field    -->  a colour per node  -->  a binary glTF
+    a field    -->  PartCAD's result record, node by node  -->  coloured by PartCAD
 
-Runs inside a PartCAD sandbox, so it may import gmsh, numpy and trimesh, and it
+Runs inside a PartCAD sandbox, so it may import gmsh and numpy, and it
 is handed the shape as a live OCCT object (PartCAD decodes the envelope before
 the implementation sees it). It may **not** import `partcad`: a sandbox has none.
 
@@ -24,15 +24,12 @@ is told so as a sentence naming what to install, because that is a finding about
 the machine rather than about the part.
 """
 
-import json
 import math
 import os
 import platform
 import re
 import shutil
-import struct
 import subprocess
-import sys
 import tempfile
 
 # Where to look for the solver, after PATH. The names the distributions use:
@@ -46,11 +43,6 @@ CCX_DIRECTORIES = ("/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/opt/Calc
 # The environment variable that overrides all of that, for a machine where the
 # solver lives somewhere nobody would guess.
 CCX_ENV = "PARTCAD_CCX"
-
-# Where PartCAD looks, under the `extras` of a result's first primitive, for
-# what it needs to cut a section of the result (`cae_support` in PartCAD): the
-# scale the colours are drawn on, and the volume the surface is the outside of.
-EXTRAS_KEY = "partcad"
 
 # Millimetres per metre. PartCAD carries geometry in millimetres; CalculiX has no
 # units of its own, so a deck is only consistent if everything in it agrees, and
@@ -611,22 +603,32 @@ def nothing_near(record):
     )
 
 
-def keep(request, work, name="job"):
-    """Keep what this run of CalculiX wrote in PartCAD's record of it, rather than delete it with 'work'.
+def keep(request, work, name="job", result=None):
+    """Keep what this run of CalculiX wrote in PartCAD's record of it - and its result - rather than delete it.
 
     'pc cae export -t inp' then hands the deck out byte for byte, '-t frd' the
     results, and so on through 'KEPT': what the solver read and wrote, for
     ParaView, for CalculiX run again by hand, for a report. Copied out of
-    'work', which goes when the run ends. The types kept, sorted; none where
-    PartCAD asked for no record - run outside it, or asked to keep nothing.
+    'work', which goes when the run ends. 'result', handed the record, puts
+    what the run worked out into it ('record.Result'), which PartCAD colours.
+    The types kept, sorted; none where PartCAD asked for no record - run
+    outside it - which a run with a result to hand over refuses, since that
+    record is where the result goes.
     """
     kept = shared().Record(request)
     if not kept:
+        if result is not None:
+            raise SolverFailed(
+                "PartCAD handed this run no record to write its result into: this package needs a PartCAD that "
+                "colours a result itself (see 'partcad:' in its partcad.yaml)"
+            )
         return []
     for kind, extension in KEPT:
         source = os.path.join(work, name + extension)
         if os.path.isfile(source):
             kept.keep(kind, source)
+    if result is not None:
+        result(kept)
     kept.write()
     return sorted(kept.kept)
 
@@ -774,230 +776,72 @@ def von_mises(components):
     return math.sqrt(0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2) + 3.0 * (sxy**2 + syz**2 + szx**2))
 
 
-# The colour ramp the result model is painted with: blue where the field is
-# lowest through to red where it is highest. Written out rather than taken from a
-# plotting library because a sandbox that has to install matplotlib to colour a
-# hundred triangles is a sandbox nobody waits for.
-_RAMP = (
-    (0.23, 0.30, 0.75),
-    (0.30, 0.65, 0.90),
-    (0.45, 0.85, 0.55),
-    (0.98, 0.85, 0.25),
-    (0.90, 0.35, 0.15),
-)
+# --------------------------------------------------------------------------- #
+# The result                                                                  #
+# --------------------------------------------------------------------------- #
+#
+# What a run worked out is handed to PartCAD as values - its surface, its fields
+# node by node with their units, and the limits it judged them against - in the
+# run's record ('record.Result', PartCAD's own writer). PartCAD colours it, for
+# whatever field, range and step a picture asks for, and writes the model
+# 'pc cae fea' hands back from it: this package draws nothing.
 
 
-def colours_for(values, low=None, high=None):
-    """A colour per value, low to high, as an (n, 4) array of bytes."""
-    import numpy as np
+def put_field(result, notes, name, values, **said):
+    """Put field 'name' into 'result', or leave it out and say why in 'notes' where a value is not a finite number.
 
-    values = np.asarray(values, dtype=float)
-    low = float(np.nanmin(values)) if low is None else float(low)
-    high = float(np.nanmax(values)) if high is None else float(high)
-    if not math.isfinite(low) or not math.isfinite(high) or high <= low:
-        # A uniform field: every point the same colour rather than a divide by
-        # zero. This is what an unloaded part looks like, and it is a legitimate
-        # answer.
-        fractions = np.zeros_like(values)
-    else:
-        fractions = np.clip((values - low) / (high - low), 0.0, 1.0)
-
-    ramp = np.array(_RAMP, dtype=float)
-    positions = fractions * (len(ramp) - 1)
-    lower = np.floor(positions).astype(int)
-    upper = np.clip(lower + 1, 0, len(ramp) - 1)
-    weight = (positions - lower)[:, None]
-    rgb = ramp[lower] * (1.0 - weight) + ramp[upper] * weight
-
-    colours = np.ones((len(values), 4), dtype=np.uint8) * 255
-    colours[:, :3] = np.clip(rgb * 255.0, 0, 255).astype(np.uint8)
-    return colours
-
-
-def split_at_levels(points, triangles, values, levels):
-    """The same surface, its triangles cut wherever the field crosses one of 'levels'.
-
-    A viewer blends the colours of a triangle's corners across it, which is the
-    colour of the blended value only while the ramp is a straight line between
-    the corners' values. It is not where the corners straddle a stop of the ramp,
-    nor where they straddle 'low' or 'high', past which the colour stops changing:
-    an edge from nothing to twice the top of the scale is red only at its far
-    end, where the value it stands for is past the top for half its length. Cut
-    at every level a triangle spans, each piece is inside one straight stretch of
-    the ramp (or past one end of it, one colour), and the blend is exact.
-
-    The field is linear across a triangle, so each cut is a straight line and
-    each piece a convex polygon, fanned into triangles. A point on an edge is
-    made once, for that edge and that level, so the two triangles sharing an
-    edge share its points and the surface stays closed; the winding is kept.
-    Returns new 'points', 'triangles' and 'values'; the points given are kept,
-    in order, at the front.
-
-    The same cut PartCAD's `cae_support.write_glb` makes, for the other
-    implementations; this package draws with a writer of its own.
-    """
-    points = [tuple(float(c) for c in point) for point in points]
-    values = [float(value) for value in values]
-    levels = sorted({float(level) for level in levels})
-    made = {}
-
-    def cut(i, j, level):
-        key = (min(i, j), max(i, j), level)
-        if key not in made:
-            a, b = key[0], key[1]
-            t = (level - values[a]) / (values[b] - values[a])
-            points.append(tuple(pa + (pb - pa) * t for pa, pb in zip(points[a], points[b])))
-            values.append(level)
-            made[key] = len(points) - 1
-        return made[key]
-
-    def side(polygon, level, below):
-        """The part of a convex polygon on one side of a level, as point indices."""
-        kept = []
-        for k, i in enumerate(polygon):
-            j = polygon[(k + 1) % len(polygon)]
-            inside_i = values[i] <= level if below else values[i] >= level
-            inside_j = values[j] <= level if below else values[j] >= level
-            if inside_i:
-                kept.append(i)
-            if inside_i != inside_j and values[i] != level and values[j] != level:
-                kept.append(cut(i, j, level))
-        return kept
-
-    result = []
-    for triangle in triangles:
-        polygon = [int(k) for k in triangle]
-        corner = [values[k] for k in polygon]
-        spanned = [level for level in levels if min(corner) < level < max(corner)]
-        pieces = []
-        for level in spanned:
-            below = side(polygon, level, below=True)
-            if len(below) >= 3:
-                pieces.append(below)
-            polygon = side(polygon, level, below=False)
-        pieces.append(polygon)
-        for piece in pieces:
-            # Cutting on an edge's own end can repeat a point; a piece is drawn
-            # by its distinct corners.
-            distinct = [k for n, k in enumerate(piece) if k != piece[n - 1]]
-            for n in range(1, len(distinct) - 1):
-                result.append((distinct[0], distinct[n], distinct[n + 1]))
-    return points, result, values
-
-
-def write_glb(path, coordinates, triangles, values, low=None, high=None, cells=None):
-    """The result surface as a binary glTF, coloured by the field.
-
-    Metres and Y-up, which is what glTF is and what the PartCAD Viewer expects of
-    anything it draws: the conversion from PartCAD's millimetre, Z-up geometry
-    happens here because this is the last place that knows which it is.
-
-    Coloured per point, which every viewer draws -- the Digital Thread's painter
-    has no textures -- with the triangles cut at each stop of the ramp first
-    (`split_at_levels`), so that the colour blended across a triangle is the
-    colour of the value there: a region past `high` is drawn wholly in the top
-    colour, out to where the field crosses it.
-
-    `cells` is the volume the surface is the outside of, as the indices of each
-    tetrahedron's corners in `coordinates` (`Mesh.corner_cells`). With it the
-    file keeps the field inside the part as well (`keep_volume`), which is what
-    PartCAD cuts a section of; without it a section shows the surface alone.
-    """
-    import numpy as np
-    import trimesh
-
-    values = np.asarray(values, dtype=float)
-    count = len(coordinates)
-    finite = values[np.isfinite(values)]
-    low = (float(finite.min()) if finite.size else 0.0) if low is None else float(low)
-    high = (float(finite.max()) if finite.size else 0.0) if high is None else float(high)
-    # What a value that cannot be placed is drawn as: the bottom colour.
-    values = np.where(np.isfinite(values), values, low)
-    if high > low:
-        stops = len(_RAMP) - 1
-        levels = [low + (high - low) * k / stops for k in range(stops + 1)]
-        coordinates, triangles, values = split_at_levels(coordinates, triangles, values, levels)
-
-    vertices = np.asarray(coordinates, dtype=float) / MM_PER_M
-    # Z-up to Y-up: (x, y, z) -> (x, z, -y). The same rotation build123d's glTF
-    # exporter bakes into the node transform of everything else PartCAD shows.
-    vertices = np.column_stack((vertices[:, 0], vertices[:, 2], -vertices[:, 1]))
-
-    mesh = trimesh.Trimesh(
-        vertices=vertices,
-        faces=np.asarray(triangles, dtype=np.int64),
-        vertex_colors=colours_for(values, low, high),
-        process=False,
-    )
-    data = trimesh.exchange.gltf.export_glb(trimesh.Scene(mesh))
-    if cells is not None:
-        try:
-            data = keep_volume(data, values, cells, count, low, high)
-        except Exception as e:  # The surface is the result; what a section is cut from is a view of it.
-            print("The result is written without its volume, so a section of it is hollow: %s" % e, file=sys.stderr)
-    with open(path, "wb") as f:
-        f.write(data)
-
-
-def keep_volume(glb, values, cells, points, low, high):
-    """A binary glTF with the volume its surface is the outside of kept beside it: what PartCAD cuts a section of.
-
-    The layout PartCAD's `cae_support` writes and its `cae_section` reads: the
-    value at every point the file draws (`values`, one per position, in their
-    order) and the corners of every cell (`cells`, indices of the first
-    `points` positions), as the file's last two accessors and buffer views, so
-    that PartCAD can send the surface without them; and under the first
-    primitive's `extras`, the scale the colours are drawn on and where the
-    volume is. Appended after what trimesh wrote, which is left as it was.
+    A result is written only of values it can be drawn by: a run that diverged
+    somewhere has a finding saying its numbers cannot be trusted, and the field
+    is not drawn as if they could.
     """
     import numpy as np
 
-    magic, version, _ = struct.unpack_from("<4sII", glb, 0)
-    if magic != b"glTF" or version != 2:
-        raise ValueError("not a binary glTF 2.0")
-    chunks, offset = {}, 12
-    while offset + 8 <= len(glb):
-        length, kind = struct.unpack_from("<I4s", glb, offset)
-        chunks[kind] = glb[offset + 8 : offset + 8 + length]
-        offset += 8 + length
-    document = json.loads(chunks[b"JSON"])
-    binary = bytearray(chunks.get(b"BIN\0", b""))[: document["buffers"][0]["byteLength"]]
-
-    values = np.asarray(values, dtype="<f4")
-    cells = np.asarray(cells, dtype="<u4")
-    primitive = document["meshes"][0]["primitives"][0]
-    drawn = document["accessors"][primitive["attributes"]["POSITION"]]["count"]
-    if values.size != drawn or points > drawn:
-        raise ValueError("%d values for %d points drawn" % (values.size, drawn))
-    if cells.ndim != 2 or cells.shape[1] != 4 or (cells.size and int(cells.max()) >= points):
-        raise ValueError("the cells are not tetrahedra of the points")
-
-    views = document.setdefault("bufferViews", [])
-    accessors = document.setdefault("accessors", [])
-    for blob, component in ((values.tobytes(), 5126), (cells.tobytes(), 5125)):
-        binary.extend(b"\0" * (-len(binary) % 4))
-        views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(blob)})
-        binary.extend(blob)
-        accessors.append(
-            {"bufferView": len(views) - 1, "componentType": component, "count": len(blob) // 4, "type": "SCALAR"}
+    array = np.asarray(values, dtype=float)
+    bad = ~np.isfinite(array)
+    if bad.ndim > 1:
+        bad = bad.any(axis=1)
+    if bad.any():
+        notes.append(
+            "'%s' is not a finite number at %d of %d nodes, so the result is handed over without it"
+            % (name, int(bad.sum()), len(array))
         )
-    said = primitive.setdefault("extras", {}).setdefault(EXTRAS_KEY, {})
-    said["field"] = {"low": float(low), "high": float(high)}
-    said["volume"] = {"values": len(accessors) - 2, "cells": len(accessors) - 1, "corners": 4, "points": int(points)}
-    document["buffers"][0]["byteLength"] = len(binary)
+        return False
+    result.field(name, array.tolist(), **said)
+    return True
 
-    header = json.dumps(document, separators=(",", ":")).encode()
-    header += b" " * (-len(header) % 4)
-    binary.extend(b"\0" * (-len(binary) % 4))
-    total = 12 + 8 + len(header) + 8 + len(binary)
-    return b"".join(
-        (
-            struct.pack("<4sII", b"glTF", 2, total),
-            struct.pack("<I4s", len(header), b"JSON"),
-            header,
-            struct.pack("<I4s", len(binary), b"BIN\0"),
-            bytes(binary),
-        )
+
+def per_node(mesh, values, width, scale=1.0):
+    """'(array, missing)': each node's 'width' values from '{node id: [values]}', times 'scale', and how many had none.
+
+    A node CalculiX wrote nothing for is nought, and counted: the caller says so
+    rather than draw it as nought without a word.
+    """
+    import numpy as np
+
+    out = np.zeros((len(mesh.node_ids), width), dtype=float)
+    missing = 0
+    for row, node in enumerate(mesh.node_ids):
+        found = values.get(int(node))
+        if found is None:
+            missing += 1
+            continue
+        found = (list(found) + [0.0] * width)[:width]
+        out[row] = [float(value) * scale for value in found]
+    return out, missing
+
+
+def missing_note(name, missing, total):
+    """What is said of a field CalculiX wrote no value of at some nodes: drawn as nought there."""
+    return "CalculiX wrote no '%s' at %d of %d nodes: the result has nought there" % (name, missing, total)
+
+
+def result_of(kept, mesh):
+    """The result of this run in its record 'kept': the mesh's outward surface, in metres, and its volume."""
+    return kept.result(
+        (mesh.coordinates / MM_PER_M).tolist(),
+        mesh.surface_triangles().tolist(),
+        cells=mesh.corner_cells().tolist(),
+        corners=4,
     )
 
 

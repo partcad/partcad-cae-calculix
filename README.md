@@ -154,8 +154,9 @@ pc cae export --fea -t frd -O out :bracket # out/bracket.fea.frd: its results
 Not the `.dat` CalculiX also writes: it holds what a `*NODE PRINT` or an `*EL PRINT` card asks for, which neither
 deck here has, so it is always empty. Each file type declares these under `keeps:` in `partcad.yaml`, so a type it
 does not keep is refused before anything runs, naming the ones it does. A record is cached with the run, so exporting a kept type of a run
-that has not changed runs nothing. It takes a PartCAD whose sandbox has the record writer and the shared
-verdicts: this package's `partcad:` floor, 0.10.96.
+that has not changed runs nothing. So does `-t vtu`, which CalculiX does not write: PartCAD writes it from the
+result. It takes a PartCAD whose sandbox has the record writer, the result record and the shared verdicts: this
+package's `partcad:` floor, 0.10.96.
 
 ### How its numbers are judged
 
@@ -178,8 +179,37 @@ what it writes, and everything else is a parameter handed to the script:
 
 | File type | What it does | Writes |
 | --- | --- | --- |
-| `fea` | A linear static stress analysis of the part | a glTF coloured by von Mises stress |
-| `cfd` | Incompressible flow through the part, read as the fluid volume | a glTF coloured by speed |
+| `fea` | A linear static stress analysis of the part | its result: von Mises stress, the displacement and the stress tensor at every node |
+| `cfd` | Incompressible flow through the part, read as the fluid volume | its result: the velocity and the static pressure at every node |
+
+Neither draws anything. What a run worked out goes into PartCAD's record of it as **values** - the mesh's
+outward surface and its volume, each field node by node with its name, unit and kind, and the limits it was
+judged against with the peak each reached - and PartCAD colours it: the model `pc cae fea` hands back, the
+IDE's Analysis tab and a qualification's picture are PartCAD's colouring of the field the result shows by
+default, and `pc cae render` colours it again for whatever is asked, without running CalculiX again:
+
+```shell
+pc cae render --fea -t png :bracket                                   # von Mises, with the colour bar's numbers in MPa
+pc cae render --fea -t png --range allowable :bracket                 # red at the allowable stress
+pc cae render --fea -t png --field displacement --deformation 50 :bracket
+pc cae export --fea -t vtu :bracket                                   # every field, for ParaView
+```
+
+| Field | Unit | Kind | What it is |
+| --- | --- | --- | --- |
+| `von_mises` | MPa | scalar | the von Mises stress; what a picture shows unless asked otherwise |
+| `displacement` | mm | vector | how far each node moves |
+| `stress` | MPa | tensor | the stress tensor, SXX SYY SZZ SXY SYZ SZX as CalculiX writes it |
+| `velocity` | m/s | vector | `cfd`: the flow's velocity, a picture showing its magnitude |
+| `pressure` | Pa | scalar | `cfd`: the static pressure, absolute - the deck holds the outlets at 100 kPa |
+
+`fea`'s limits are the allowable stress - `yield_strength` over `safety_factor` - against the peak von Mises
+stress, which a picture's legend says as "Material held: steel - von Mises stress peaks at 120 MPa, under its
+yield strength over a safety factor of 1.5 of 167 MPa (28% to spare)", and `max_displacement` against the
+peak displacement; `cfd`'s is `max_velocity`. A field with a value that is not a finite number - a run that
+diverged - is left out of the result, and said. `scale_to_allowable` is no parameter any more: the range a
+picture is drawn over is the picture's (`--range allowable`), and a package that still passes it is told so
+once by PartCAD.
 
 Both answer with **findings**: the JSON array of what the analysis has to say about the part. An empty one is
 a pass, which is what `pc qual test`'s `fea` and `cfd` checks require of a part that states no `validation:`.
@@ -239,7 +269,7 @@ that ships it, which `package:` names, so a re-tuned copy inherits the image alo
     the part  ->  gmsh  ->  a tetrahedral mesh
     a port    ->  the nodes within `port_radius` of it  ->  a CalculiX node set
     a deck    ->  ccx  ->  a .frd
-    a field   ->  a colour per node  ->  a binary glTF
+    a field   ->  PartCAD's result record, node by node  ->  coloured by PartCAD
 
 `calculix_common.py` is all of that except the deck and the field, which are the only two things the two
 analyses actually differ in.
@@ -369,7 +399,7 @@ name, so one line covers both.
 ## Tests
 
 ```shell
-pytest test_calculix.py          # needs numpy and pyyaml; no solver, no gmsh
+pytest test_calculix.py          # needs numpy and pyyaml; no solver, no gmsh - and CI runs it with both (.github/workflows/test.yml)
 ```
 
 The tests of the verdicts and of what a run keeps need PartCAD's `cae_support` too, found in the `partcad`
@@ -387,8 +417,9 @@ along the direction the part stated and the part weighed under its own gravity, 
 units and the reaction summed over the held nodes alone (against what CalculiX 2.21 writes for a bar), every
 threshold's finding naming its `limit`, that a runtime without the
 solver or the mesher says which one and what would explain it, that both file types declare the image and
-pin it to something immutable, and that the result keeps its volume where PartCAD reads it without the surface it
-draws changing.
+pin it to something immutable, and the result each analysis hands over - built from a canned `.frd`, written
+with PartCAD's own record writer and read back with PartCAD's reader: every field in its unit, the tensor in
+CalculiX's order, the limits with their peaks, the volume, and a field that is not finite left out and said.
 
 That suite has already earned itself: the `.frd` reader's column offsets were wrong on the first draft — every
 field came back empty, which looks exactly like a solver that did not converge — and the offsets are now

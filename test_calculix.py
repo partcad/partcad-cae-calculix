@@ -62,6 +62,16 @@ except ImportError:
 needs_partcad = pytest.mark.skipif(
     not _SHARED, reason="needs PartCAD's cae_support with its verdicts: install partcad, or set PARTCAD_WRAPPERS"
 )
+# And the result record - its writer, and the reader PartCAD colours it with.
+try:
+    import cae_result
+
+    _RESULT = _SHARED and hasattr(cae_support.Record, "result")
+except ImportError:
+    _RESULT = False
+needs_result = pytest.mark.skipif(
+    not _RESULT, reason="needs PartCAD's result record (record.Result, cae_result): install partcad 0.10.96 or later"
+)
 
 # --------------------------------------------------------------------------- #
 # Finding the solver                                                          #
@@ -658,34 +668,6 @@ def test_read_frd_of_a_file_with_nothing_in_it(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def test_colours_run_from_one_end_of_the_ramp_to_the_other():
-    colours = ccx.colours_for([0.0, 0.5, 1.0])
-    assert colours.shape == (3, 4)
-    # Blue at the bottom, red at the top: the blue channel falls and the red
-    # channel rises, which is what makes the picture readable at a glance.
-    assert colours[0][2] > colours[-1][2]
-    assert colours[-1][0] > colours[0][0]
-    # Opaque throughout.
-    assert list(colours[:, 3]) == [255, 255, 255]
-
-
-def test_a_uniform_field_is_one_colour_rather_than_a_divide_by_zero():
-    """An unloaded part, which is a legitimate answer and not a failure."""
-    colours = ccx.colours_for([5.0, 5.0, 5.0])
-    assert len({tuple(colour) for colour in colours}) == 1
-
-
-def test_colours_are_clamped_to_the_range_they_were_given():
-    """`low=0` is passed for stress and speed, neither of which goes negative.
-
-    A value outside the range must land on the end of the ramp rather than
-    indexing off it.
-    """
-    colours = ccx.colours_for([-10.0, 0.0, 100.0, 500.0], low=0.0, high=100.0)
-    assert tuple(colours[0]) == tuple(colours[1])
-    assert tuple(colours[2]) == tuple(colours[3])
-
-
 def test_field_per_node_follows_the_node_order():
     mesh = _one_tetrahedron()
     field = ccx.field_per_node(mesh, {1: 10.0, 3: 30.0})
@@ -751,6 +733,7 @@ def test_the_declared_parameters_are_all_numbers(module_name):
             "pythonRequirements",
             "pythonVersion",
             "decode",
+            "nickname",
             # What the implementation reads of a part's section (see
             # `ANALYSIS_KEYS` in `partcad/output.py`), checked below.
             "reads",
@@ -766,7 +749,7 @@ def test_the_declared_parameters_are_all_numbers(module_name):
 # `partcad.yaml` as `pythonRequirements` *and* carried by the image, which is
 # the contract rather than a duplication: the image says where these run best,
 # the requirements say how they run at all.
-IMPORTS = ("gmsh", "numpy", "trimesh")
+IMPORTS = ("gmsh", "numpy")
 
 
 def test_every_file_type_names_the_image_it_runs_best_in():
@@ -1049,45 +1032,6 @@ def test_the_allowable_is_the_yield_strength_over_the_safety_factor():
     assert fea_calculix._allowable({}) == pytest.approx(2.5e8 / 1.5)
 
 
-def test_by_default_the_colours_run_to_the_runs_own_peak():
-    """The picture this implementation has always drawn."""
-    import fea_calculix
-
-    assert fea_calculix._top({"yield_strength": 5.0e7}) is None
-    assert fea_calculix._top({"yield_strength": 5.0e7, "scale_to_allowable": False}) is None
-    assert fea_calculix._top({"yield_strength": 5.0e7, "scale_to_allowable": "false"}) is None
-
-
-@pytest.mark.parametrize("flag", [True, "true", "yes", 1])
-def test_scaled_to_the_allowable_the_top_of_the_ramp_is_the_allowable(flag):
-    import fea_calculix
-
-    request = {"yield_strength": 5.0e7, "safety_factor": 1.25, "scale_to_allowable": flag}
-    assert fea_calculix._top(request) == pytest.approx(4.0e7)
-
-
-def test_scaled_to_the_allowable_a_stronger_material_looks_cooler():
-    """The same stresses, one part of PLA and one of steel: no longer one picture."""
-    import fea_calculix
-
-    field = [0.0, 1.0e7, 2.0e7]
-    pla = ccx.colours_for(field, low=0.0, high=fea_calculix._top({"yield_strength": 5.0e7, "scale_to_allowable": True}))
-    steel = ccx.colours_for(
-        field, low=0.0, high=fea_calculix._top({"yield_strength": 2.5e8, "scale_to_allowable": True})
-    )
-    # The most stressed node is redder in PLA than in steel ...
-    assert pla[-1][0] > steel[-1][0]
-    # ... and against its own peak, both would have been the same red.
-    assert tuple(ccx.colours_for(field, low=0.0)[-1]) == tuple(ccx.colours_for([0.0, 5.0, 10.0], low=0.0)[-1])
-
-
-def test_the_scale_is_declared_off_so_the_picture_does_not_change_under_anyone():
-    import yaml
-
-    config = yaml.safe_load(open(os.path.join(os.path.dirname(__file__), "partcad.yaml")))
-    assert config["cae"]["fea"]["scale_to_allowable"] is False
-
-
 def test_the_summary_gives_the_peak_as_a_share_of_the_allowable():
     import fea_calculix
 
@@ -1102,8 +1046,6 @@ def test_a_yield_strength_of_nought_is_said_rather_than_divided_by():
 
     line = fea_calculix._summary(1.0e8, 0.5, 1234, {"yield_strength": 0})
     assert "not positive" in line
-    # Nothing to scale the colours against: the run's own peak, not one colour.
-    assert fea_calculix._top({"yield_strength": 0, "scale_to_allowable": True}) is None
 
 
 # --------------------------------------------------------------------------- #
@@ -1198,6 +1140,7 @@ def test_a_flow_threshold_s_finding_names_it_too():
     assert [finding["limit"] for finding in findings] == ["max_velocity", "max_pressure_drop"]
 
 
+@needs_result
 def test_a_bar_pulled_at_one_end_is_held_with_what_it_carries(tmp_path):
     """End to end, where there is a solver and a mesher: the reaction balances the load, by equilibrium.
 
@@ -1221,6 +1164,8 @@ def test_a_bar_pulled_at_one_end_is_held_with_what_it_carries(tmp_path):
             "mesh_order": 2,
             "port_radius": 0.05,
             "self_weight": False,
+            # Where the result goes: PartCAD's record of the run, which it colours.
+            "record": str(tmp_path / "record"),
             "boundary": [
                 {"fix": True, "port": "held", "location": [[0, 0, 0], [-1, 0, 0], 0]},
                 {"load": 100.0, "port": "pulled", "location": [[40, 0, 5], [0, 0, 1], 0]},
@@ -1234,129 +1179,17 @@ def test_a_bar_pulled_at_one_end_is_held_with_what_it_carries(tmp_path):
     assert measured["peak_displacement"] > 0
     # The summary says the same numbers.
     assert "%.3g MPa" % measured["peak_von_mises"] in result["notes"][0]
-
-
-# --------------------------------------------------------------------------- #
-# Colours a viewer blends correctly                                           #
-# --------------------------------------------------------------------------- #
-
-
-def test_split_at_levels_leaves_every_piece_inside_one_stretch_of_the_ramp():
-    """What makes blending the corners' colours the colour of the blended value."""
-    points = [(0, 0, 0), (2, 0, 0), (0, 2, 0)]
-    values = [0.0, 8.0, 3.0]
-    levels = [0, 1, 2, 3, 4]
-    out_points, out_triangles, out_values = ccx.split_at_levels(points, [(0, 1, 2)], values, levels)
-    assert out_points[:3] == [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.0, 2.0, 0.0)]
-    area = 0.0
-    for triangle in out_triangles:
-        corner = [out_values[k] for k in triangle]
-        assert max(corner) - min(corner) <= 1 + 1e-9 or min(corner) >= levels[-1] - 1e-9, corner
-        (ax, ay, _), (bx, by, _), (cx, cy, _) = (out_points[k] for k in triangle)
-        signed = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)
-        # The winding is the original's: the PartCAD Viewer draws a result front-side only.
-        assert signed >= -1e-12
-        area += signed / 2
-    assert area == pytest.approx(2.0)
-    for point, value in zip(out_points[3:], out_values[3:]):
-        assert value in levels
-        assert 4.0 * point[0] + 1.5 * point[1] == pytest.approx(value)
-
-
-def test_two_triangles_sharing_an_edge_share_the_points_cut_on_it():
-    """Otherwise the surface opens a crack along every cut."""
-    points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)]
-    values = [0.0, 2.0, 0.0, 2.0]
-    _, triangles, out_values = ccx.split_at_levels(points, [(0, 1, 2), (1, 3, 2)], values, [1.0])
-    assert len(out_values) == 4 + 3
-    assert len(triangles) > 2
-
-
-def _written(tmp_path, coordinates, triangles, values, **scale):
-    """What `write_glb` wrote, read back: points (mm, Z-up again) and the colour of each."""
-    trimesh = pytest.importorskip("trimesh")
-    path = tmp_path / "result.glb"
-    ccx.write_glb(str(path), coordinates, triangles, values, **scale)
-    mesh = trimesh.load(str(path), force="mesh", process=False)
-    vertices = np.asarray(mesh.vertices) * ccx.MM_PER_M
-    # Y-up back to Z-up: (x, y, z) -> (x, -z, y).
-    points = np.column_stack((vertices[:, 0], -vertices[:, 2], vertices[:, 1]))
-    return points, np.asarray(mesh.faces), np.asarray(mesh.visual.vertex_colors)[:, :3]
-
-
-def test_an_overloaded_region_is_drawn_red_out_to_where_it_is_overloaded(tmp_path):
-    """The case a straight blend got wrong: an edge from nothing to twice the top of the scale.
-
-    Halfway along, the field is at the top of the scale. Blended between a blue
-    corner and a red one, that point was the middle of the ramp; drawn now, the
-    edge is cut there, and everything past it is red.
-    """
-    points, faces, colours = _written(
-        tmp_path, [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)], [0.0, 2.0, 0.0], low=0.0, high=1.0
-    )
-    red = tuple(ccx.colours_for([1.0], low=0.0, high=1.0)[0][:3])
-    halfway = [k for k, (x, y, _) in enumerate(points) if abs(x - 0.5) < 1e-6 and abs(y) < 1e-6]
-    assert halfway and all(tuple(colours[k]) == red for k in halfway)
-    beyond = [face for face in faces if min(points[k][0] for k in face) >= 0.5 - 1e-6]
-    assert beyond and all(tuple(colours[k]) == red for face in beyond for k in face)
-    # Every triangle is inside one stretch of the ramp, or wholly past its top.
-    stretch = 1.0 / (len(ccx._RAMP) - 1)
-    for face in faces:
-        corner = [2 * points[k][0] for k in face]
-        assert max(corner) - min(corner) <= stretch + 1e-6 or min(corner) >= 1.0 - 1e-6, corner
-
-
-def test_a_uniform_field_is_drawn_uncut(tmp_path):
-    points, faces, colours = _written(tmp_path, [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)], [5.0, 5.0, 5.0])
-    assert len(points) == 3 and len(faces) == 1 and len({tuple(c) for c in colours}) == 1
+    # And the result holds them: its peak von Mises is the measurement's.
+    loaded = cae_result.load((tmp_path / "record" / "result.glb").read_bytes())
+    # No 'max_displacement' was asked for: the allowable stress is the one limit.
+    (limit,) = loaded.limits
+    assert limit["peak"] == pytest.approx(measured["peak_von_mises"])
+    assert max(cae_result.scalars(loaded, "von_mises", 0)) == pytest.approx(limit["peak"], rel=1e-5)
 
 
 # --------------------------------------------------------------------------- #
 # What a section is cut from                                                  #
 # --------------------------------------------------------------------------- #
-
-
-def _glb(path):
-    """A binary glTF's JSON document and binary chunk."""
-    import json
-    import struct
-
-    data = path.read_bytes()
-    assert data[:4] == b"glTF"
-    chunks, offset = {}, 12
-    while offset + 8 <= len(data):
-        length, kind = struct.unpack_from("<I4s", data, offset)
-        chunks[kind] = data[offset + 8 : offset + 8 + length]
-        offset += 8 + length
-    return json.loads(chunks[b"JSON"]), chunks[b"BIN\0"]
-
-
-def _array(document, binary, index, dtype):
-    """One accessor's array, an element a row."""
-    accessor = document["accessors"][index]
-    view = document["bufferViews"][accessor["bufferView"]]
-    width = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}[accessor["type"]]
-    assert view.get("byteStride", np.dtype(dtype).itemsize * width) == np.dtype(dtype).itemsize * width
-    offset = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
-    return np.frombuffer(binary, dtype=dtype, count=accessor["count"] * width, offset=offset).reshape(-1, width)
-
-
-def _stack(tmp_path, cells=None):
-    """Two tetrahedra stacked along Z, written with a field linear in Z - and their volume, or 'cells'."""
-    mesh = _two_tetrahedra()
-    values = 100.0 * mesh.coordinates[:, 2]
-    # Not where '_written' writes: a test compares the two.
-    path = tmp_path / "with-volume.glb"
-    ccx.write_glb(
-        str(path),
-        mesh.coordinates,
-        mesh.surface_triangles(),
-        values,
-        low=0.0,
-        high=500.0,
-        cells=mesh.corner_cells() if cells is None else cells,
-    )
-    return mesh, values, path
 
 
 def test_corner_cells_are_each_element_s_corners_in_the_order_of_the_coordinates():
@@ -1370,61 +1203,6 @@ def test_corner_cells_are_each_element_s_corners_in_the_order_of_the_coordinates
         extent=10.0,
     )
     assert quadratic.corner_cells().tolist() == [[0, 1, 2, 3]]
-
-
-def test_a_result_keeps_the_volume_its_surface_is_the_outside_of(tmp_path):
-    """Where PartCAD's `cae_section` looks for it, laid out as its `cae_support` writes it."""
-    pytest.importorskip("trimesh")
-    mesh, values, path = _stack(tmp_path)
-    document, binary = _glb(path)
-
-    primitive = document["meshes"][0]["primitives"][0]
-    said = primitive["extras"][ccx.EXTRAS_KEY]
-    assert said["field"] == {"low": 0.0, "high": 500.0}
-    volume = said["volume"]
-    assert volume["corners"] == 4 and volume["points"] == 5
-    # Last among the accessors and last in the file: PartCAD takes them off the
-    # end to send the surface alone.
-    accessors, views = len(document["accessors"]), len(document["bufferViews"])
-    assert (volume["values"], volume["cells"]) == (accessors - 2, accessors - 1)
-    assert [document["accessors"][k]["bufferView"] for k in (accessors - 2, accessors - 1)] == [views - 2, views - 1]
-    assert document["buffers"][0]["byteLength"] <= len(binary)
-
-    # A value for every point drawn: the mesh's own first, in order, then the
-    # ones cutting the surface at the ramp's levels added.
-    positions = _array(document, binary, primitive["attributes"]["POSITION"], "<f4")
-    kept = _array(document, binary, volume["values"], "<f4")[:, 0]
-    assert len(kept) == len(positions) > 5
-    expected = np.column_stack((mesh.coordinates[:, 0], mesh.coordinates[:, 2], -mesh.coordinates[:, 1]))
-    np.testing.assert_allclose(positions[:5] * ccx.MM_PER_M, expected, atol=1e-4)
-    # The field is linear in Z, which a drawn point's Y is.
-    np.testing.assert_allclose(kept, 100.0 * positions[:, 1] * ccx.MM_PER_M, atol=1e-3)
-    assert _array(document, binary, volume["cells"], "<u4").ravel().tolist() == [0, 1, 2, 3, 0, 1, 2, 4]
-
-
-def test_the_volume_leaves_the_surface_as_it_was_drawn(tmp_path):
-    trimesh = pytest.importorskip("trimesh")
-    mesh, values, path = _stack(tmp_path)
-    points, faces, colours = _written(tmp_path, mesh.coordinates, mesh.surface_triangles(), values, low=0.0, high=500.0)
-    # The file that keeps the volume, beside the one written without it.
-    assert path.name != "result.glb" and path.read_bytes() != (tmp_path / "result.glb").read_bytes()
-    drawn = trimesh.load(str(path), force="mesh", process=False)
-    # Y-up again, as both were written.
-    np.testing.assert_allclose(
-        np.asarray(drawn.vertices) * ccx.MM_PER_M,
-        np.column_stack((points[:, 0], points[:, 2], -points[:, 1])),
-        atol=1e-4,
-    )
-    assert np.asarray(drawn.faces).tolist() == faces.tolist()
-    assert np.asarray(drawn.visual.vertex_colors)[:, :3].tolist() == colours.tolist()
-
-
-def test_a_volume_that_does_not_fit_is_left_out_rather_than_failing_the_analysis(tmp_path, capsys):
-    pytest.importorskip("trimesh")
-    _, _, path = _stack(tmp_path, cells=np.array([[0, 1, 2, 99]]))
-    document, _ = _glb(path)
-    assert "volume" not in document["meshes"][0]["primitives"][0].get("extras", {}).get(ccx.EXTRAS_KEY, {})
-    assert "without its volume" in capsys.readouterr().err
 
 
 # --------------------------------------------------------------------------- #
@@ -1721,3 +1499,170 @@ def test_a_run_stopped_by_the_hour_writes_what_ccx_had_printed(tmp_path, monkeyp
         ccx.run_ccx(["*NODE"], str(tmp_path))
 
     assert (tmp_path / "job.log").read_text() == " STEP 1\n increment 7\nslow\n"
+
+
+# --------------------------------------------------------------------------- #
+# The result: values, which PartCAD colours                                   #
+# --------------------------------------------------------------------------- #
+
+
+def _solved_cells():
+    """Two first-order tetrahedra sharing a face, in millimetres: five nodes, numbered as CalculiX numbers them."""
+    coordinates = np.array([[0, 0, 0], [10, 0, 0], [0, 10, 0], [0, 0, 10], [10, 10, 10]], dtype=float)
+    return ccx.Mesh([1, 2, 3, 4, 5], coordinates, [(1, [1, 2, 3, 4]), (2, [2, 3, 4, 5])], "C3D4", 17.3)
+
+
+def _canned_fea(tmp_path, stress=None, displacement=None):
+    """A static step of CalculiX's .frd, read back as fea_calculix reads it: (mesh, fields, von Mises per node)."""
+    displacement = displacement or [(n, [n * 1e-4, 0.0, -n * 2e-4]) for n in range(1, 6)]
+    stress = stress or [(n, [n * 1e7, 2e6, 0.0, 3e6, 0.0, 1e6]) for n in range(1, 6)]
+    path = tmp_path / "job.frd"
+    path.write_text(_frd_block("DISP", 3, displacement) + _frd_block("STRESS", 6, stress))
+    fields = ccx.read_frd(str(path), {"DISP": 3, "STRESS": 6, "FORC": 3})
+    mesh = _solved_cells()
+    stress_field = ccx.field_per_node(mesh, {n: ccx.von_mises(v) for n, v in fields["STRESS"].items()})
+    return mesh, fields, stress_field
+
+
+def _written_result(tmp_path, fill):
+    """The result 'fill' writes into a record, read back as PartCAD reads it ('cae_result.load')."""
+    work, record = tmp_path / "work", tmp_path / "record"
+    work.mkdir()
+    _a_run(str(work))
+    ccx.keep({"record": str(record)}, str(work), result=fill)
+    import json
+
+    manifest = json.loads((record / "record.json").read_text())
+    assert manifest["result"] == "result.glb"
+    return cae_result.load((record / "result.glb").read_bytes())
+
+
+@needs_result
+def test_fea_hands_over_von_mises_the_displacement_and_the_stress_tensor_in_mpa_and_mm(tmp_path):
+    import fea_calculix
+
+    mesh, fields, stress_field = _canned_fea(tmp_path)
+    notes = []
+    request = {"yield_strength": 2.5e8, "safety_factor": 1.5, "max_displacement": 1.0}
+    peak = float(stress_field.max())
+    loaded = _written_result(
+        tmp_path,
+        lambda kept: fea_calculix._result(kept, mesh, fields, stress_field, peak, 1.1, request, notes),
+    )
+    assert not notes and not loaded.problems
+    assert {name: (f["unit"], f["kind"]) for name, f in loaded.fields.items()} == {
+        "von_mises": ("MPa", "scalar"),
+        "displacement": ("mm", "vector"),
+        "stress": ("MPa", "tensor"),
+    }
+    assert loaded.default == {"field": "von_mises", "range": "auto"}
+    # Von Mises per node, in MPa, as 'von_mises' works it out of the tensor.
+    expected = [ccx.von_mises([n * 1e7, 2e6, 0.0, 3e6, 0.0, 1e6]) / 1e6 for n in range(1, 6)]
+    assert cae_result.scalars(loaded, "von_mises", 0) == pytest.approx(expected, rel=1e-5)
+    # The tensor read back is the one CalculiX wrote, in its order, in the part's frame.
+    vtu = cae_result.vtu_bytes(loaded).decode()
+    tensor = vtu[vtu.index('Name="stress"') :]
+    numbers = [float(v) for v in tensor[tensor.index(">") + 1 : tensor.index("</DataArray>")].split()[:6]]
+    assert numbers == pytest.approx([10.0, 2.0, 0.0, 3.0, 0.0, 1.0], rel=1e-5)
+    # The displacement in millimetres: node 2 moves 0.2 mm along X and -0.4 mm along Z.
+    moved = vtu[vtu.index('Name="displacement"') :]
+    numbers = [float(v) for v in moved[moved.index(">") + 1 : moved.index("</DataArray>")].split()[3:6]]
+    assert numbers == pytest.approx([0.2, 0.0, -0.4], rel=1e-5)
+
+
+@needs_result
+def test_fea_s_limits_are_the_allowable_stress_and_the_movement_allowed_with_their_peaks(tmp_path):
+    import fea_calculix
+
+    mesh, fields, stress_field = _canned_fea(tmp_path)
+    request = {"yield_strength": 2.5e8, "safety_factor": 1.5, "max_displacement": 1.0}
+    peak = float(stress_field.max())
+    loaded = _written_result(
+        tmp_path, lambda kept: fea_calculix._result(kept, mesh, fields, stress_field, peak, 1.1, request, [])
+    )
+    stress, moved = loaded.limits
+    assert stress["field"] == "von_mises" and stress["unit"] == "MPa"
+    assert stress["threshold"] == pytest.approx(2.5e8 / 1.5 / 1e6)
+    assert stress["peak"] == pytest.approx(peak / 1e6)
+    assert stress["name"] == "yield strength over a safety factor of 1.5"
+    # Where the peak is: node 5, the one loaded hardest, in millimetres in the part's frame.
+    assert stress["at"] == [10.0, 10.0, 10.0]
+    assert stress["held"] is True
+    assert (moved["field"], moved["threshold"], moved["peak"], moved["held"]) == ("displacement", 1.0, 1.1, False)
+
+
+@needs_result
+def test_a_safety_factor_of_one_is_the_yield_strength_itself():
+    import fea_calculix
+
+    assert fea_calculix._allowable_name({"safety_factor": 1}) == "yield strength"
+    assert fea_calculix._allowable_name({"safety_factor": 2.0}) == "yield strength over a safety factor of 2"
+
+
+@needs_result
+def test_a_field_with_a_value_that_is_not_finite_is_left_out_and_said(tmp_path):
+    import fea_calculix
+
+    mesh, fields, stress_field = _canned_fea(tmp_path)
+    # What a run that diverged at one node reads back: CalculiX's NaN there.
+    fields["STRESS"][3] = [float("nan")] * 6
+    stress_field = ccx.field_per_node(mesh, {n: ccx.von_mises(v) for n, v in fields["STRESS"].items()})
+    notes = []
+    loaded = _written_result(
+        tmp_path,
+        lambda kept: fea_calculix._result(kept, mesh, fields, stress_field, float("nan"), 0.5, {}, notes),
+    )
+    assert set(loaded.fields) == {"displacement"}
+    assert "'von_mises' is not a finite number at 1 of 5 nodes" in notes[0]
+    assert any("'stress' is not a finite number" in note for note in notes)
+    # A peak that is not a number is no limit's peak: nothing to say it held.
+    assert loaded.limits == []
+
+
+@needs_result
+def test_a_node_calculix_wrote_nothing_for_is_said(tmp_path):
+    import fea_calculix
+
+    mesh, fields, stress_field = _canned_fea(tmp_path, displacement=[(n, [1e-4, 0, 0]) for n in range(1, 5)])
+    notes = []
+    _written_result(tmp_path, lambda kept: fea_calculix._result(kept, mesh, fields, stress_field, 1.0, 0.1, {}, notes))
+    assert notes == ["CalculiX wrote no 'DISP' at 1 of 5 nodes: the result has nought there"]
+
+
+@needs_result
+def test_cfd_hands_over_the_velocity_and_an_absolute_pressure(tmp_path):
+    import cfd_calculix
+
+    path = tmp_path / "job.frd"
+    path.write_text(
+        _frd_block("V3DF", 3, [(n, [n * 0.1, 0.0, 0.0]) for n in range(1, 6)])
+        + _frd_block("PS3DF", 1, [(n, [1e5 + 1000.0 * n]) for n in range(1, 6)])
+    )
+    fields = ccx.read_frd(str(path), {"V3DF": 3, "PS3DF": 1, "SA3DF": 1})
+    mesh = _solved_cells()
+    loaded = _written_result(
+        tmp_path,
+        lambda kept: cfd_calculix._result(kept, mesh, fields, fields["PS3DF"], 0.5, {"max_velocity": 0.4}, []),
+    )
+    assert loaded.default["field"] == "velocity"
+    assert loaded.field("velocity")["unit"] == "m/s"
+    assert "absolute" in loaded.field("pressure")["quantity"]
+    assert cae_result.scalars(loaded, "pressure", 0) == pytest.approx([1e5 + 1000.0 * n for n in range(1, 6)])
+    (limit,) = loaded.limits
+    assert (limit["field"], limit["threshold"], limit["peak"], limit["held"]) == ("velocity", 0.4, 0.5, False)
+
+
+@needs_result
+def test_a_result_is_refused_without_a_record_to_write_it_into(tmp_path):
+    with pytest.raises(ccx.SolverFailed, match="no record to write its result into"):
+        ccx.keep({}, str(tmp_path), result=lambda kept: None)
+
+
+def test_scale_to_allowable_is_no_parameter_and_every_type_has_a_nickname():
+    import yaml
+
+    config = yaml.safe_load(open(os.path.join(os.path.dirname(__file__), "partcad.yaml")))
+    for name in ("fea", "cfd"):
+        assert "scale_to_allowable" not in config["cae"][name]
+        assert config["cae"][name]["nickname"].startswith("CalculiX")
+    assert not [r for r in config["pythonRequirements"] if r.startswith("trimesh")]

@@ -132,19 +132,13 @@ def _analyse(path, request):
         pressures = fields["PS3DF"] or fields["SA3DF"]
 
         speed_field = ccx.field_per_node(mesh, velocities)
-        ccx.write_glb(
-            path,
-            mesh.coordinates,
-            mesh.surface_triangles(),
-            speed_field,
-            low=0.0,
-            cells=mesh.corner_cells(),
-        )
+        peak_speed = float(np.max(speed_field))
+        notes = []
         # What CalculiX read and wrote, kept for 'pc cae export' before the
-        # working directory goes (see 'calculix_common.keep').
-        ccx.keep(request, work)
+        # working directory goes, and what it worked out, as values, which
+        # PartCAD colours (see 'calculix_common.keep').
+        ccx.keep(request, work, result=lambda kept: _result(kept, mesh, fields, pressures, peak_speed, request, notes))
 
-    peak_speed = float(np.max(speed_field))
     values = [entry[0] for entry in pressures.values()] if pressures else []
     pressure_drop = (max(values) - min(values)) if values else 0.0
 
@@ -157,8 +151,54 @@ def _analyse(path, request):
         "notes": [
             "Peak speed %.3g m/s, pressure drop %.3g Pa, over %d elements"
             % (peak_speed, pressure_drop, len(mesh.elements))
-        ],
+        ]
+        + notes,
     }
+
+
+def _result(kept, mesh, fields, pressures, peak_speed, request, notes):
+    """What this run worked out, into its record: the velocity vector and the pressure, per node.
+
+    The velocity in m/s, coloured by its magnitude unless a picture asks for
+    another field; the pressure is CalculiX's static pressure in Pa, absolute:
+    the deck holds the outlets at one atmosphere ('_deck', 'pressure_reference'),
+    which its quantity says. With the speed it was judged against, where
+    'max_velocity' says one.
+    """
+    import numpy as np
+
+    result = ccx.result_of(kept, mesh)
+    total = len(mesh.node_ids)
+    velocity, missing = ccx.per_node(mesh, fields["V3DF"], 3)
+    if missing:
+        notes.append(ccx.missing_note("V3DF", missing, total))
+    ccx.put_field(result, notes, "velocity", velocity, unit="m/s", kind="vector", quantity="velocity")
+    if pressures:
+        pressure, missing = ccx.per_node(mesh, pressures, 1)
+        if missing:
+            notes.append(ccx.missing_note("PS3DF", missing, total))
+        ccx.put_field(
+            result,
+            notes,
+            "pressure",
+            pressure[:, 0],
+            unit="Pa",
+            quantity="static pressure (absolute, outlets at 100 kPa)",
+        )
+    limit = request.get("max_velocity")
+    if limit is not None and math.isfinite(peak_speed):
+        speeds = np.linalg.norm(velocity, axis=1)
+        result.limit(
+            "velocity",
+            threshold=float(limit),
+            peak=peak_speed,
+            unit="m/s",
+            quantity="speed",
+            name="speed allowed",
+            at=[float(c) for c in mesh.coordinates[int(np.argmax(speeds))]],
+        )
+    if "velocity" in {found["name"] for found in result.fields}:
+        result.default("velocity")
 
 
 def _verdict(peak_speed, pressure_drop, request):

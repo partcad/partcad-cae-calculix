@@ -36,12 +36,12 @@ desc: |
   `pc cae fea` runs `fea` by default; `cfd` runs when it is asked for
   (`pc cae cfd -i //pub/feature/cae/calculix:cfd`), the default for that being
   OpenFOAM's. The part says what holds it and what it carries; this package
-  meshes it, hands the mesh to CalculiX, and reports back a coloured result
-  model and a list of findings.
+  meshes it, hands the mesh to CalculiX, and reports back what it worked out,
+  as values PartCAD colours, and a list of findings.
 
 # What both scripts import. Declared for the package rather than repeated on each
 # file type, because it is the same pipeline underneath both of them: mesh with
-# gmsh, write a CalculiX deck, run `ccx`, read the `.frd`, write a glTF.
+# gmsh, write a CalculiX deck, run `ccx`, read the `.frd`, write the result.
 #
 # These are here even though the image below carries them, and that is the
 # contract rather than a belt-and-braces. `dockerImage` says where these
@@ -56,7 +56,6 @@ desc: |
 pythonRequirements:
   - gmsh; platform_machine != "aarch64"
   - numpy
-  - trimesh
 
 # Where these analyses run best, and the reason this package can promise to work
 # on a machine that has nothing installed.
@@ -84,7 +83,8 @@ pythonRequirements:
 # so that a reader of either file type sees which image it runs in.
 cae:
   fea:
-    desc: A linear static stress analysis, as a coloured glTF plus findings.
+    desc: A linear static stress analysis - von Mises stress, the displacement and the stress tensor at every node - plus findings.
+    nickname: CalculiX
     path: fea_calculix.py
     extension: glb
     dockerImage: ghcr.io/partcad/partcad-cae-calculix:410ecb34824b
@@ -155,15 +155,12 @@ cae:
     safety_factor: 1.5
     max_displacement: 1.0
 
-    # What the colours of the model stand for. Off, blue is no stress and red
-    # is this run's own peak, whatever that is: the picture that shows where a
-    # part is loaded, and the one this implementation has always drawn. On,
-    # red is the allowable stress -- the `yield_strength` this run is handed
-    # over `safety_factor`, which is the part's material's only where PartCAD
-    # fills it (see above) -- and anything past it stays
-    # red: a stronger material makes the same part look cooler, a part close
-    # to failing looks it, and two runs read on one scale.
-    scale_to_allowable: false
+    # What the colours of a picture stand for is the picture's to say, not this
+    # implementation's: the run hands PartCAD its values, and
+    # 'pc cae render --range allowable' draws red at the allowable stress - the
+    # `yield_strength` over `safety_factor` the run was judged by, which the
+    # result carries as its limit. ('scale_to_allowable' was a parameter here,
+    # and made the range of a picture part of the key of a run.)
 
     # Whether gravity acts on the part as well as the declared loads. On,
     # because a load declared as a mass is a thing being carried and the part
@@ -179,7 +176,8 @@ cae:
     port_radius: 0.05
 
   cfd:
-    desc: An incompressible flow analysis of the part as a fluid volume.
+    desc: An incompressible flow analysis of the part as a fluid volume - the velocity and the pressure at every node.
+    nickname: CalculiX CFD
     path: cfd_calculix.py
     extension: glb
     dockerImage: ghcr.io/partcad/partcad-cae-calculix:410ecb34824b
