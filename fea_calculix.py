@@ -108,16 +108,7 @@ def _analyse(path, request):
     fixed_sets, fixed_empty = ccx.port_node_sets(mesh, fixed, request.get("port_radius", 0.05), prefix="FIX")
     loaded_sets, loaded_empty = ccx.port_node_sets(mesh, loaded, request.get("port_radius", 0.05), prefix="LOAD")
     for record in fixed_empty + loaded_empty:
-        findings.append(
-            {
-                "severity": WARNING,
-                "message": (
-                    "The port is not near any material, so the condition on it did nothing. "
-                    "Check where the port is placed, or raise 'port_radius'."
-                ),
-                "where": record.get("port") or record.get("interface_label") or "a port",
-            }
-        )
+        findings.append(ccx.nothing_near(record))
     if not fixed_sets:
         raise ccx.SolverFailed(
             "None of the fixed ports is near any material: the part is free to float. "
@@ -147,6 +138,9 @@ def _analyse(path, request):
             high=_top(request),
             cells=mesh.corner_cells(),
         )
+        # What CalculiX read and wrote, kept for 'pc cae export' before the
+        # working directory goes (see 'calculix_common.keep').
+        ccx.keep(request, work)
 
     peak_stress = float(np.max(stress_field))
     # Displacement comes back in metres, like everything else in the deck; a
@@ -259,59 +253,22 @@ def _top(request):
 
 
 def _verdict(peak_stress, peak_displacement, request):
-    """What the numbers mean, as findings.
+    """What the numbers mean, as findings: PartCAD's own verdicts ('cae_support'), which are this package's.
 
     The thresholds are parameters of the file type, so a package that knows its
     own material and its own tolerance for movement says so once in its `cae:`
     section instead of arguing with a default on every part. Each finding names
     the one that decided it, as `limit`: a part that states a `validation:` has
     replaced these with limits of its own, and PartCAD does not fail it over
-    one of them. A finding that names none -- a port that reached no material --
-    says the numbers cannot be trusted, and fails it all the same.
+    one of them. A finding that names none -- a port that reached no material,
+    or a peak that is not a finite number -- says the numbers cannot be trusted,
+    and fails it all the same.
     """
-    findings = []
-    yield_strength = float(request.get("yield_strength", 2.5e8))
-    safety_factor = float(request.get("safety_factor", 1.5))
-    allowable = _allowable(request)
-
-    if peak_stress > yield_strength:
-        findings.append(
-            {
-                "severity": ERROR,
-                "message": (
-                    "The part yields under this load: peak stress %.3g MPa against a yield strength "
-                    "of %.3g MPa." % (peak_stress / 1e6, yield_strength / 1e6)
-                ),
-                "where": "peak von Mises stress",
-                "limit": "yield_strength",
-            }
-        )
-    elif peak_stress > allowable:
-        findings.append(
-            {
-                "severity": WARNING,
-                "message": (
-                    "The part does not reach the safety factor of %.2f: peak stress %.3g MPa against "
-                    "an allowable %.3g MPa." % (safety_factor, peak_stress / 1e6, allowable / 1e6)
-                ),
-                "where": "peak von Mises stress",
-                "limit": "safety_factor",
-            }
-        )
-
-    limit = request.get("max_displacement")
-    if limit is not None and peak_displacement > float(limit):
-        findings.append(
-            {
-                "severity": WARNING,
-                "message": (
-                    "The part moves %.3g mm under this load, past the %.3g mm it is allowed."
-                    % (peak_displacement, float(limit))
-                ),
-                "where": "peak displacement",
-                "limit": "max_displacement",
-            }
-        )
+    verdicts = ccx.shared()
+    findings = verdicts.stress(peak_stress, request.get("yield_strength", 2.5e8), request.get("safety_factor", 1.5))
+    moved = verdicts.displacement(peak_displacement, request.get("max_displacement"))
+    if moved is not None:
+        findings.append(moved)
     return findings
 
 

@@ -480,6 +480,12 @@ def run_ccx(lines, work, name="job"):
         )
     except subprocess.TimeoutExpired as e:
         raise SolverFailed("CalculiX did not finish within an hour") from e
+    # What it printed, beside what it wrote: the solver's log, which a run
+    # keeps for an export with the rest (see 'keep').
+    with open(os.path.join(work, name + LOG), "w") as f:
+        f.write(completed.stdout or "")
+        if completed.stderr:
+            f.write(completed.stderr)
 
     # ccx says it stopped on standard output and exits 0 all the same, and by
     # then it may have written a `.frd` of the increments before it gave up -- a
@@ -502,6 +508,63 @@ def run_ccx(lines, work, name="job"):
 
 # What ccx writes once the whole input has been worked through, and only then.
 FINISHED = "Job finished"
+
+# The solver's log, as 'run_ccx' writes it beside the deck.
+LOG = ".log"
+
+# What a run leaves that it keeps, for 'pc cae export': each type, as the file
+# type's 'keeps:' in 'partcad.yaml' declares it, and the extension of the file of
+# it CalculiX writes beside the deck - the deck itself, the results, the printed
+# results, the step status, the convergence and what ccx said as it ran. One a
+# run does not write (a '.cvg' of a step with nothing to converge) is not kept,
+# which PartCAD says when it is asked for.
+KEPT = (
+    ("inp", ".inp"),
+    ("frd", ".frd"),
+    ("dat", ".dat"),
+    ("sta", ".sta"),
+    ("cvg", ".cvg"),
+    ("log", LOG),
+)
+
+
+def shared():
+    """PartCAD's own half of a run (its 'cae_support', in its wrappers): the verdicts, and the record writer.
+
+    Imported when it is used rather than with this module, so that this
+    package's own tests of everything else need no PartCAD. The sandbox a run
+    is in has it: this package's 'partcad:' floor is the release that has both.
+    """
+    import cae_support
+
+    return cae_support
+
+
+def nothing_near(record):
+    """The finding for a port whose neighbourhood holds no node: the condition on it did nothing ('cae_support')."""
+    return shared().nothing_covered(
+        record, "Check where the port is placed, or raise 'port_radius'.", reached="is not near any material"
+    )
+
+
+def keep(request, work, name="job"):
+    """Keep what this run of CalculiX wrote in PartCAD's record of it, rather than delete it with 'work'.
+
+    'pc cae export -t inp' then hands the deck out byte for byte, '-t frd' the
+    results, and so on through 'KEPT': what the solver read and wrote, for
+    ParaView, for CalculiX run again by hand, for a report. Copied out of
+    'work', which goes when the run ends. The types kept, sorted; none where
+    PartCAD asked for no record - run outside it, or asked to keep nothing.
+    """
+    kept = shared().Record(request)
+    if not kept:
+        return []
+    for kind, extension in KEPT:
+        source = os.path.join(work, name + extension)
+        if os.path.isfile(source):
+            kept.keep(kind, source)
+    kept.write()
+    return sorted(kept.kept)
 
 
 def stopped_with(stdout, most=12):

@@ -31,6 +31,38 @@ import pytest
 
 import calculix_common as ccx
 
+
+def _partcad_wrappers():
+    """Where PartCAD's 'cae_support' and record writer are: '$PARTCAD_WRAPPERS', or the 'partcad' installed here.
+
+    A run finds them on its path, in the sandbox; these tests of the verdicts
+    and of what a run keeps need them too, and nothing else here does.
+    """
+    import importlib.util
+
+    named = os.environ.get("PARTCAD_WRAPPERS")
+    if named:
+        return named
+    spec = importlib.util.find_spec("partcad")
+    for location in (spec.submodule_search_locations or []) if spec else []:
+        return os.path.join(location, "wrappers")
+    return None
+
+
+_WRAPPERS = _partcad_wrappers()
+if _WRAPPERS and os.path.isfile(os.path.join(_WRAPPERS, "cae_support.py")) and _WRAPPERS not in sys.path:
+    sys.path.append(_WRAPPERS)
+try:
+    import cae_support
+
+    _SHARED = hasattr(cae_support, "stress") and hasattr(cae_support, "Record")
+except ImportError:
+    _SHARED = False
+# This package's 'partcad:' floor is the release with both; these tests need one too.
+needs_partcad = pytest.mark.skipif(
+    not _SHARED, reason="needs PartCAD's cae_support with its verdicts: install partcad, or set PARTCAD_WRAPPERS"
+)
+
 # --------------------------------------------------------------------------- #
 # Finding the solver                                                          #
 # --------------------------------------------------------------------------- #
@@ -722,6 +754,9 @@ def test_the_declared_parameters_are_all_numbers(module_name):
             # What the implementation reads of a part's section (see
             # `ANALYSIS_KEYS` in `partcad/output.py`), checked below.
             "reads",
+            # What a run keeps for an export, by type (see `KEEPS_KEY` in
+            # `partcad/output.py`), checked against `calculix_common.KEPT`.
+            "keeps",
         ):
             continue
         assert isinstance(value, (int, float)), "%s: %r is not a number" % (name, value)
@@ -816,7 +851,9 @@ def test_the_scripts_declare_everything_they_import():
     )
     imported = set(re.findall(r"^\s*import (\w+)", source, re.MULTILINE))
     imported |= set(re.findall(r"^\s*from (\w+) import", source, re.MULTILINE))
-    stdlib = set(sys.stdlib_module_names) | {"calculix_common"}
+    # PartCAD's own, in its wrappers, which every sandbox it runs a script in
+    # has on its path: the release the 'partcad:' floor names, not pip's.
+    stdlib = set(sys.stdlib_module_names) | {"calculix_common", "cae_support"}
 
     for module in sorted(imported - stdlib):
         assert module in IMPORTS, "%s is imported but is not one of this package's dependencies" % module
@@ -1144,6 +1181,7 @@ def test_a_node_two_fixtures_share_is_counted_once(tmp_path):
         ({"max_displacement": 0.5}, 1.0e6, 0.6, "max_displacement"),
     ],
 )
+@needs_partcad
 def test_every_finding_of_a_threshold_names_it(request_, peak_stress, peak_displacement, limit):
     """What lets a part's own 'validation:' replace it: PartCAD does not fail a validated part over a 'limit'."""
     import fea_calculix
@@ -1152,6 +1190,7 @@ def test_every_finding_of_a_threshold_names_it(request_, peak_stress, peak_displ
     assert [finding["limit"] for finding in findings] == [limit]
 
 
+@needs_partcad
 def test_a_flow_threshold_s_finding_names_it_too():
     import cfd_calculix
 
@@ -1386,3 +1425,185 @@ def test_a_volume_that_does_not_fit_is_left_out_rather_than_failing_the_analysis
     document, _ = _glb(path)
     assert "volume" not in document["meshes"][0]["primitives"][0].get("extras", {}).get(ccx.EXTRAS_KEY, {})
     assert "without its volume" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- #
+# PartCAD's verdicts, which are this package's (stage 3 part B)               #
+# --------------------------------------------------------------------------- #
+
+# What this package wrote before it moved onto PartCAD's verdicts: each finding's
+# severity, sentence, 'where' and 'limit', which PartCAD's have to say as they were.
+_AS_IT_WROTE = [
+    (
+        "fea",
+        (3.0e8, 0.1, {"yield_strength": 2.5e8, "safety_factor": 1.5}),
+        [
+            (
+                "error",
+                "The part yields under this load: peak stress 300 MPa against a yield strength of 250 MPa.",
+                "peak von Mises stress",
+                "yield_strength",
+            )
+        ],
+    ),
+    (
+        "fea",
+        (2.0e8, 0.1, {"yield_strength": 2.5e8, "safety_factor": 1.5}),
+        [
+            (
+                "warning",
+                "The part does not reach the safety factor of 1.50: peak stress 200 MPa against an allowable 167 MPa.",
+                "peak von Mises stress",
+                "safety_factor",
+            )
+        ],
+    ),
+    (
+        "fea",
+        (1.0e6, 0.6, {"max_displacement": 0.5}),
+        [
+            (
+                "warning",
+                "The part moves 0.6 mm under this load, past the 0.5 mm it is allowed.",
+                "peak displacement",
+                "max_displacement",
+            )
+        ],
+    ),
+    ("fea", (1.0e8, 0.4, {"yield_strength": 2.5e8, "safety_factor": 1.5, "max_displacement": 0.5}), []),
+    (
+        "cfd",
+        (80.0, 9000.0, {"max_velocity": 50, "max_pressure_drop": 5000}),
+        [
+            (
+                "warning",
+                "The flow reaches 80 m/s, past the 50 m/s this geometry is meant to hold.",
+                "peak velocity",
+                "max_velocity",
+            ),
+            (
+                "warning",
+                "The pressure drop across the part is 9e+03 Pa, past the 5e+03 Pa allowed.",
+                "pressure drop",
+                "max_pressure_drop",
+            ),
+        ],
+    ),
+    ("cfd", (10.0, 100.0, {"max_velocity": 50, "max_pressure_drop": 5000}), []),
+]
+
+
+@needs_partcad
+@pytest.mark.parametrize("analysis, numbers, written", _AS_IT_WROTE)
+def test_partcad_s_verdicts_say_what_this_package_did(analysis, numbers, written):
+    import cfd_calculix
+    import fea_calculix
+
+    findings = (fea_calculix if analysis == "fea" else cfd_calculix)._verdict(*numbers)
+    assert [(f["severity"], f["message"], f["where"], f["limit"]) for f in findings] == written
+    # With the numbers that decided each, which this package did not write.
+    for finding in findings:
+        assert finding["kind"] and "threshold" in finding
+
+
+@needs_partcad
+def test_a_port_near_no_material_is_said_as_this_package_said_it():
+    found = ccx.nothing_near({"port": "hook"})
+    assert (found["severity"], found["message"], found["where"]) == (
+        "warning",
+        "The port is not near any material, so the condition on it did nothing. "
+        "Check where the port is placed, or raise 'port_radius'.",
+        "hook",
+    )
+
+
+@needs_partcad
+@pytest.mark.parametrize("analysis", ["fea", "cfd"])
+def test_a_peak_that_is_not_a_number_cannot_be_judged(analysis):
+    """A deliberate change of verdict, made in every package as it moves onto PartCAD's: NaN passed every check."""
+    import cfd_calculix
+    import fea_calculix
+
+    if analysis == "fea":
+        findings = fea_calculix._verdict(float("nan"), 0.1, {"yield_strength": 2.5e8, "safety_factor": 1.5})
+    else:
+        findings = cfd_calculix._verdict(float("nan"), 1.0, {"max_velocity": 50, "max_pressure_drop": 5000})
+    assert [f["severity"] for f in findings] == ["error"]
+    assert "cannot be judged" in findings[0]["message"]
+
+
+# --------------------------------------------------------------------------- #
+# What a run keeps (stage 3 part B)                                           #
+# --------------------------------------------------------------------------- #
+
+
+def _a_run(work, name="job", written=(".inp", ".frd", ".dat", ".sta", ".log")):
+    for extension in written:
+        with open(os.path.join(work, name + extension), "w") as f:
+            f.write("what ccx wrote as %s\n" % extension)
+
+
+@needs_partcad
+def test_a_run_keeps_what_calculix_read_and_wrote_by_type(tmp_path):
+    work, record = tmp_path / "work", tmp_path / "record"
+    work.mkdir()
+    _a_run(str(work))
+
+    kept = ccx.keep({"record": str(record)}, str(work))
+
+    assert kept == ["dat", "frd", "inp", "log", "sta"]
+    import json
+
+    manifest = json.loads((record / "record.json").read_text())
+    assert manifest["kept"] == {
+        "inp": ["job.inp"],
+        "frd": ["job.frd"],
+        "dat": ["job.dat"],
+        "sta": ["job.sta"],
+        "log": ["job.log"],
+    }
+    for extension in (".inp", ".frd", ".dat", ".sta", ".log"):
+        assert (record / ("job" + extension)).read_bytes() == (work / ("job" + extension)).read_bytes()
+
+
+@needs_partcad
+def test_without_a_record_nothing_is_kept(tmp_path):
+    """Run outside PartCAD, or by one that asked for no record: the run is as it was."""
+    _a_run(str(tmp_path))
+    assert ccx.keep({}, str(tmp_path)) == []
+
+
+def test_what_a_run_keeps_is_what_partcad_yaml_declares():
+    """The types an export can ask for are known before anything runs: declared, and the very ones kept."""
+    import yaml
+
+    declared = yaml.safe_load(open(os.path.join(os.path.dirname(__file__), "partcad.yaml")))
+    for analysis in ("fea", "cfd"):
+        assert sorted(declared["cae"][analysis]["keeps"]) == sorted(kind for kind, _ in ccx.KEPT), analysis
+
+
+def test_the_solver_s_log_is_written_beside_the_deck(tmp_path, monkeypatch):
+    """What ccx printed, kept as 'log': a run that finished and one that stopped alike."""
+    monkeypatch.setattr(ccx, "find_ccx", lambda: "ccx")
+
+    class Finished:
+        returncode = 0
+        stdout = " Job finished\n"
+        stderr = ""
+
+    def run(command, cwd, **kwargs):
+        with open(os.path.join(cwd, "job.frd"), "w") as f:
+            f.write("results")
+        return Finished()
+
+    monkeypatch.setattr(ccx.subprocess, "run", run)
+    ccx.run_ccx(["*NODE"], str(tmp_path))
+
+    assert (tmp_path / "job.log").read_text() == " Job finished\n"
+
+
+def test_partcad_floor_is_the_release_with_records_and_shared_verdicts():
+    import yaml
+
+    declared = yaml.safe_load(open(os.path.join(os.path.dirname(__file__), "partcad.yaml")))
+    assert declared["partcad"] == ">=0.10.86"

@@ -89,16 +89,7 @@ def _analyse(path, request):
     driven_sets, driven_empty = ccx.port_node_sets(mesh, driven, radius, prefix="IN")
     outlet_sets, outlet_empty = ccx.port_node_sets(mesh, open_ends, radius, prefix="OUT")
     for record in wall_empty + driven_empty + outlet_empty:
-        findings.append(
-            {
-                "severity": WARNING,
-                "message": (
-                    "The port is not near any material, so the condition on it did nothing. "
-                    "Check where the port is placed, or raise 'port_radius'."
-                ),
-                "where": record.get("port") or record.get("interface_label") or "a port",
-            }
-        )
+        findings.append(ccx.nothing_near(record))
     if not wall_sets or not driven_sets or not outlet_sets:
         raise ccx.SolverFailed(
             "None of the walls, none of the driven ports or none of the outlets is near any material. "
@@ -146,6 +137,9 @@ def _analyse(path, request):
             low=0.0,
             cells=mesh.corner_cells(),
         )
+        # What CalculiX read and wrote, kept for 'pc cae export' before the
+        # working directory goes (see 'calculix_common.keep').
+        ccx.keep(request, work)
 
     peak_speed = float(np.max(speed_field))
     values = [entry[0] for entry in pressures.values()] if pressures else []
@@ -165,43 +159,20 @@ def _analyse(path, request):
 
 
 def _verdict(peak_speed, pressure_drop, request):
-    """What the numbers mean, as findings.
+    """What the numbers mean, as findings: PartCAD's own verdicts ('cae_support'), which are this package's.
 
     The thresholds are parameters of the file type, the same way `fea`'s are, so
     a package that knows what its own channel is for says so once in its `cae:`
     section instead of arguing with a default on every part -- and each finding
-    names the one that decided it, as `limit`, as `fea`'s do.
+    names the one that decided it, as `limit`, as `fea`'s do. "Meant to hold",
+    of the "peak velocity", is this package's wording of the velocity's.
     """
-    findings = []
-
-    limit = request.get("max_velocity")
-    if limit is not None and peak_speed > float(limit):
-        findings.append(
-            {
-                "severity": WARNING,
-                "message": (
-                    "The flow reaches %.3g m/s, past the %.3g m/s this geometry is meant to hold."
-                    % (peak_speed, float(limit))
-                ),
-                "where": "peak velocity",
-                "limit": "max_velocity",
-            }
-        )
-
-    limit = request.get("max_pressure_drop")
-    if limit is not None and pressure_drop > float(limit):
-        findings.append(
-            {
-                "severity": WARNING,
-                "message": (
-                    "The pressure drop across the part is %.3g Pa, past the %.3g Pa allowed."
-                    % (pressure_drop, float(limit))
-                ),
-                "where": "pressure drop",
-                "limit": "max_pressure_drop",
-            }
-        )
-    return findings
+    verdicts = ccx.shared()
+    findings = [
+        verdicts.velocity(peak_speed, request.get("max_velocity"), meant_to_hold=True),
+        verdicts.pressure_drop(pressure_drop, request.get("max_pressure_drop")),
+    ]
+    return [finding for finding in findings if finding is not None]
 
 
 def _increment_cap(request):

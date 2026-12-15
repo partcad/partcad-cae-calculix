@@ -1,14 +1,16 @@
 # partcad-cae-calculix
 
-The [CalculiX](https://www.calculix.de/) implementations of PartCAD's two engineering analyses: what
-`pc cae fea` and `pc cae cfd` run by default.
+The [CalculiX](https://www.calculix.de/) implementations of two of PartCAD's engineering analyses: `fea`,
+what `pc cae fea` runs by default, and `cfd`, which `pc cae cfd` runs when it is asked for - the default for
+that is OpenFOAM's (`//pub/feature/cae/openfoam:cfd`).
 
 This is a [PartCAD](https://partcad.org/) package, not a Python distribution. Nothing here is installed by
 hand: PartCAD fetches the package as a dependency and runs both analyses in the best sandbox this machine can
 give them — a container carrying the solver where there is a container runtime, and a conda or venv sandbox
 otherwise. It is reached from the public index as `//pub/feature/cae/calculix`, and the `caeFeaImplementation`
-/ `caeCfdImplementation` user configuration options point at `//pub/feature/cae/calculix:fea` and `:cfd` out
-of the box. See [What it needs](#what-it-needs) for what each of those asks of you.
+user configuration option points at `//pub/feature/cae/calculix:fea` out of the box; `caeCfdImplementation`
+points at OpenFOAM's, so `:cfd` is asked for with `pc cae cfd -i //pub/feature/cae/calculix:cfd` or by setting
+that option. See [What it needs](#what-it-needs) for what each of those asks of you.
 
 ## Status: `fea` works, `cfd` does not yet
 
@@ -129,6 +131,40 @@ colours are drawn on -- the layout PartCAD's own `cae_support` writes. That is w
 sliders cut: PartCAD cuts the result itself, without running CalculiX again, and the faces of the cut show the
 stress or the speed inside the part. A PartCAD that does not read it draws the surface as before, and sends it
 without the volume; a result written without it is cut as the hollow shell of its surface.
+
+### What a run keeps
+
+A run also keeps what CalculiX read and wrote, for the next tool - ParaView, `cgx`, CalculiX run again by
+hand, a report - in PartCAD's record of the run, rather than deleting it with its working directory. Each is
+handed out exactly as the solver left it:
+
+```shell
+pc cae export --fea -t inp :bracket        # bracket.fea.inp: the deck CalculiX solved
+pc cae export --fea -t frd -O out :bracket # out/bracket.fea.frd: its results
+```
+
+| type | what it is |
+| --- | --- |
+| `inp` | the input deck: the mesh, the material, the conditions and the step |
+| `frd` | the results, node by node (displacement, stress and reaction force; a flow's velocity and pressure) |
+| `dat` | the results CalculiX printed, as text |
+| `sta` | the status of the step, increment by increment |
+| `cvg` | the convergence of the step, where it had anything to converge |
+| `log` | what `ccx` printed as it ran |
+
+Each file type declares these under `keeps:` in `partcad.yaml`, so a type it does not keep is refused before
+anything runs, naming the ones it does. A record is cached with the run, so exporting a kept type of a run
+that has not changed runs nothing. It takes a PartCAD whose sandbox has the record writer and the shared
+verdicts: this package's `partcad:` floor, 0.10.86.
+
+### How its numbers are judged
+
+The findings are PartCAD's own verdicts (`cae_support` in PartCAD's wrappers), which every solver package
+shares: the part yields past `yield_strength`, misses its `safety_factor`, moves past `max_displacement`;
+a flow passes `max_velocity` or `max_pressure_drop`; a port reached no material. Each says what this package
+always said, word for word, and carries the numbers that decided it besides (`kind`, `quantity`, `peak`,
+`threshold`, `unit`). One change is deliberate: a peak that is not a finite number - a solver that answered
+NaN - is an error of its own, "its answer cannot be judged", where every check used to pass it.
 
 ## What it is
 
@@ -331,6 +367,10 @@ name, so one line covers both.
 ```shell
 pytest test_calculix.py          # needs numpy and pyyaml; no solver, no gmsh
 ```
+
+The tests of the verdicts and of what a run keeps need PartCAD's `cae_support` too, found in the `partcad`
+installed beside them or in `$PARTCAD_WRAPPERS` (a checkout's `src/partcad/wrappers`), and skip, saying so,
+without it.
 
 One test runs end to end, where it finds `ccx`, `gmsh` and `build123d`, and skips otherwise: a bar held at one
 end and pulled with 100 N at the other, whose `reaction` has to come back as 100 N whatever the mesh, by
