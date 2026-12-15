@@ -14,7 +14,9 @@
 # record (`cae_support`, `record` and `cae_result`, in its wrappers) -- is read
 # from a checkout of PartCAD, `devel` unless the repository variable
 # `PARTCAD_REF` names another ref: a change there that moves the contract fails
-# here before it is released. A test that needs the result record skips, with
+# here before it is released. So are the versions of the CAD kernel its
+# sandboxes pin (`sandbox_versions.py`), which a part the tests build is built
+# with. A test that needs the result record skips, with
 # one reason, on a PartCAD without it; the job's summary says how many ran
 # against the record, and the job fails if none did while the PartCAD it read
 # has the record (`conftest.py`).
@@ -52,7 +54,7 @@ jobs:
           repository: partcad/partcad
           ref: ${{ vars.PARTCAD_REF || 'devel' }}
           path: partcad
-          sparse-checkout: src/partcad/wrappers
+          sparse-checkout: src/partcad
 
       - name: The image this package pins, to test in
         id: image
@@ -85,7 +87,7 @@ jobs:
             --env GITHUB_STEP_SUMMARY=/work/.test-summary.md \
             --env PYTHON_VERSION="${PYTHON_VERSION}" \
             --entrypoint /bin/sh "${PINNED}" -c \
-            'python3 -m pip install --quiet --root-user-action=ignore pytest pyyaml numpy build123d && python3 -m pytest -v -rs test_calculix.py'
+            'python3 -m pip install --quiet --root-user-action=ignore pytest pyyaml numpy $(python3 -c "import runpy; v = runpy.run_path(\"partcad/src/partcad/sandbox_versions.py\"); print(v[\"BUILD123D\"], v[\"OCP\"])") && python3 -m pytest -v -rs test_calculix.py'
           STATUS=$?
           cat .test-summary.md >> "${GITHUB_STEP_SUMMARY}" 2>/dev/null
           exit "${STATUS}"
