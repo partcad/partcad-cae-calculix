@@ -1608,7 +1608,7 @@ def test_partcad_floor_is_the_release_with_records_and_shared_verdicts():
     import yaml
 
     declared = yaml.safe_load(open(os.path.join(os.path.dirname(__file__), "partcad.yaml")))
-    assert declared["partcad"] == ">=0.10.86"
+    assert declared["partcad"] == ">=0.10.96"
 
 
 # --------------------------------------------------------------------------- #

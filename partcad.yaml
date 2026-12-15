@@ -24,10 +24,11 @@
 name: //pub/feature/cae/calculix
 # The release whose sandbox has the record writer and the shared verdicts both
 # scripts import ('cae_support'): what each run keeps, and how its numbers are
-# judged. See 'keeps:' below. An older one has no such module to import, so
-# this branch reaches the one other packages track only once that release is
-# published.
-partcad: ">=0.10.86"
+# judged. See 'keeps:' below. 0.10.86 to 0.10.95 were published without them,
+# and an older one has no such module to import, so this branch reaches the one
+# other packages track only once 0.10.96 is published - checked again when it
+# merges: a release cut before then moves it.
+partcad: ">=0.10.96"
 desc: |
   Finite element and fluid dynamics analysis, by
   [CalculiX](https://www.calculix.de/).

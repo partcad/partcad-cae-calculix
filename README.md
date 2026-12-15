@@ -155,7 +155,7 @@ Not the `.dat` CalculiX also writes: it holds what a `*NODE PRINT` or an `*EL PR
 deck here has, so it is always empty. Each file type declares these under `keeps:` in `partcad.yaml`, so a type it
 does not keep is refused before anything runs, naming the ones it does. A record is cached with the run, so exporting a kept type of a run
 that has not changed runs nothing. It takes a PartCAD whose sandbox has the record writer and the shared
-verdicts: this package's `partcad:` floor, 0.10.86.
+verdicts: this package's `partcad:` floor, 0.10.96.
 
 ### How its numbers are judged
 
