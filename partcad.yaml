@@ -89,6 +89,9 @@ cae:
     nickname: CalculiX
     path: fea_calculix.py
     extension: glb
+    # It hands PartCAD its result as values ('result.glb'), which PartCAD colours: the range a
+    # picture is drawn over is the picture's, and 'scale_to_allowable' no parameter of it.
+    result: values
     dockerImage: ghcr.io/partcad/partcad-cae-calculix:410ecb34824b
     # What this implementation reads of a part's 'fea:' beyond where each
     # condition lands and how big it is: a load's direction ('force', a load
@@ -182,6 +185,9 @@ cae:
     nickname: CalculiX CFD
     path: cfd_calculix.py
     extension: glb
+    # It hands PartCAD its result as values ('result.glb'), which PartCAD colours: the range a
+    # picture is drawn over is the picture's, and 'scale_to_allowable' no parameter of it.
+    result: values
     dockerImage: ghcr.io/partcad/partcad-cae-calculix:410ecb34824b
 
     # What a run keeps of what CalculiX read and wrote, by type, for

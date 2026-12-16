@@ -706,6 +706,9 @@ def test_the_declared_parameters_are_all_numbers(module_name):
             # What a run keeps for an export, by type (see `KEEPS_KEY` in
             # `partcad/output.py`), checked against `calculix_common.KEPT`.
             "keeps",
+            # What a run hands back: its result as values (see
+            # `RESULT_DECLARED_KEY` in `partcad/output.py`), checked below.
+            "result",
         ):
             continue
         assert isinstance(value, (int, float)), "%s: %r is not a number" % (name, value)
@@ -1655,3 +1658,17 @@ def test_scale_to_allowable_is_no_parameter_and_every_type_has_a_nickname():
         assert "scale_to_allowable" not in config["cae"][name]
         assert config["cae"][name]["nickname"].startswith("CalculiX")
     assert not [r for r in config["pythonRequirements"] if r.startswith("trimesh")]
+
+
+def test_every_implementation_says_it_hands_back_its_result_as_values():
+    """'result: values': PartCAD colours what it hands back, and takes 'scale_to_allowable' out of its request alone.
+
+    An implementation that does not say so is asked as a package of before was,
+    the parameter and all - which is how PartCAD keeps drawing those as they
+    drew themselves.
+    """
+    import yaml
+
+    config = yaml.safe_load(open(os.path.join(os.path.dirname(__file__), "partcad.yaml"), encoding="utf-8"))
+    declared = {name: impl.get("result") for name, impl in config["cae"].items() if isinstance(impl, dict)}
+    assert declared and set(declared.values()) == {"values"}, declared
