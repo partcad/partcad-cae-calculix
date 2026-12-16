@@ -30,6 +30,7 @@ import numpy as np
 import pytest
 
 import calculix_common as ccx
+from conftest import import_needed, missing
 
 try:
     # PartCAD's reader of a result, from the wrappers 'conftest.py' puts on the
@@ -1001,6 +1002,7 @@ def test_the_allowable_is_the_yield_strength_over_the_safety_factor():
     assert fea_calculix._allowable({}) == pytest.approx(2.5e8 / 1.5)
 
 
+@pytest.mark.record
 def test_the_summary_gives_the_peak_as_a_share_of_the_allowable():
     import fea_calculix
 
@@ -1009,6 +1011,17 @@ def test_the_summary_gives_the_peak_as_a_share_of_the_allowable():
     assert "1234 elements" in line
 
 
+@pytest.mark.record
+def test_the_summary_writes_its_numbers_as_the_legend_does():
+    """'cae_support.figures', as PartCAD's legend writes them: 2910 MPa, not '2.91e+03 MPa' (review K10)."""
+    import fea_calculix
+
+    line = fea_calculix._summary(2.9134e9, 0.01234, 10, {"yield_strength": 3.0e9, "safety_factor": 1.5})
+    assert line.startswith("Peak von Mises stress 2910 MPa (146% of the allowable 2000 MPa)")
+    assert "peak displacement 0.0123 mm" in line
+
+
+@pytest.mark.record
 def test_a_yield_strength_of_nought_is_said_rather_than_divided_by():
     """The summary is said after the solve: a ZeroDivisionError there would lose the run."""
     import fea_calculix
@@ -1116,12 +1129,12 @@ def test_a_bar_pulled_at_one_end_is_held_with_what_it_carries(tmp_path):
     The one measurement with an answer known in closed form whatever the mesh
     is: weightless, the fixture holds the bar with exactly the 100 N it carries.
     """
-    pytest.importorskip("gmsh")
-    bd = pytest.importorskip("build123d")
+    import_needed("gmsh")
+    bd = import_needed("build123d")
     try:
         ccx.find_ccx()
     except ccx.SolverMissing:
-        pytest.skip("no CalculiX here")
+        missing("no CalculiX here")
     import fea_calculix
 
     result = fea_calculix.process(
@@ -1147,7 +1160,7 @@ def test_a_bar_pulled_at_one_end_is_held_with_what_it_carries(tmp_path):
     assert measured["peak_von_mises"] > 0
     assert measured["peak_displacement"] > 0
     # The summary says the same numbers.
-    assert "%.3g MPa" % measured["peak_von_mises"] in result["notes"][0]
+    assert "%s MPa" % ccx.shared().figures(measured["peak_von_mises"]) in result["notes"][0]
     # And the result holds them: its peak von Mises is the measurement's.
     loaded = cae_result.load((tmp_path / "record" / "result.glb").read_bytes())
     # No 'max_displacement' was asked for: the allowable stress is the one limit.
@@ -1179,7 +1192,9 @@ def test_corner_cells_are_each_element_s_corners_in_the_order_of_the_coordinates
 # --------------------------------------------------------------------------- #
 
 # What this package wrote before it moved onto PartCAD's verdicts: each finding's
-# severity, sentence, 'where' and 'limit', which PartCAD's have to say as they were.
+# severity, sentence, 'where' and 'limit', which PartCAD's have to say as they were
+# - every number in them as PartCAD writes one for a person ('cae_support.figures',
+# review K10): a safety factor of 1.5, not 1.50; 9000 Pa, not 9e+03 Pa.
 _AS_IT_WROTE = [
     (
         "fea",
@@ -1199,7 +1214,7 @@ _AS_IT_WROTE = [
         [
             (
                 "warning",
-                "The part does not reach the safety factor of 1.50: peak stress 200 MPa against an allowable 167 MPa.",
+                "The part does not reach the safety factor of 1.5: peak stress 200 MPa against an allowable 167 MPa.",
                 "peak von Mises stress",
                 "safety_factor",
             )
@@ -1230,7 +1245,7 @@ _AS_IT_WROTE = [
             ),
             (
                 "warning",
-                "The pressure drop across the part is 9e+03 Pa, past the 5e+03 Pa allowed.",
+                "The pressure drop across the part is 9000 Pa, past the 5000 Pa allowed.",
                 "pressure drop",
                 "max_pressure_drop",
             ),

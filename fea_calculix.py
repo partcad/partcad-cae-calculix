@@ -227,7 +227,7 @@ def _allowable_name(request):
     factor = float(request.get("safety_factor", 1.5))
     if factor == 1:
         return "yield strength"
-    return "yield strength over a safety factor of %g" % factor
+    return "yield strength over a safety factor of %s" % ccx.shared().figures(factor)
 
 
 def _measurements(peak_stress, peak_displacement, reaction):
@@ -268,17 +268,18 @@ def _reaction(forces, fixed_sets):
 
 def _summary(peak_stress, peak_displacement, elements, request):
     """The one line said of every run: its peaks, and the peak stress as a share of what the part is held to."""
+    figures = ccx.shared().figures
     allowable = _allowable(request)
     if allowable > 0:
-        share = "%.0f%% of the allowable %.3g MPa" % (100.0 * peak_stress / allowable, allowable / 1e6)
+        share = "%.0f%% of the allowable %s MPa" % (100.0 * peak_stress / allowable, figures(allowable / 1e6))
     else:
         # A yield strength of nought is a configuration nobody meant, and
         # '_verdict' says so; the summary still has to be said.
         share = "no allowable stress: 'yield_strength' is not positive"
-    return "Peak von Mises stress %.3g MPa (%s), peak displacement %.3g mm, over %d elements" % (
-        peak_stress / 1e6,
+    return "Peak von Mises stress %s MPa (%s), peak displacement %s mm, over %d elements" % (
+        figures(peak_stress / 1e6),
         share,
-        peak_displacement,
+        figures(peak_displacement),
         elements,
     )
 

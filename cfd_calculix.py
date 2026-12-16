@@ -146,14 +146,15 @@ def _analyse(path, request):
     pressure_drop = (max(values) - min(values)) if values else 0.0
 
     findings.extend(_verdict(peak_speed, pressure_drop, request))
+    figures = ccx.shared().figures
     return {
         "success": True,
         "findings": findings,
         # A note, as 'fea_calculix' says its summary: what the run measured,
         # logged as INFO. What is wrong with it is a finding above.
         "notes": [
-            "Peak speed %.3g m/s, pressure drop %.3g Pa, over %d elements"
-            % (peak_speed, pressure_drop, len(mesh.elements))
+            "Peak speed %s m/s, pressure drop %s Pa, over %d elements"
+            % (figures(peak_speed), figures(pressure_drop), len(mesh.elements))
         ]
         + notes,
     }

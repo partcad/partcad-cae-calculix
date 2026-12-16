@@ -407,13 +407,14 @@ name, so one line covers both.
 pytest test_calculix.py          # needs numpy and pyyaml; no solver, no gmsh - and CI runs it with both (.github/workflows/test.yml)
 ```
 
-The tests of the verdicts and of what a run keeps need PartCAD's `cae_support` too, found in the `partcad`
-installed beside them or in `$PARTCAD_WRAPPERS` (a checkout's `src/partcad/wrappers`), and skip, saying so,
-without it.
+The tests of the verdicts, of the summary (its numbers written by PartCAD's `figures`) and of what a run keeps
+need PartCAD's `cae_support` too, found in the `partcad` installed beside them or in `$PARTCAD_WRAPPERS` (a
+checkout's `src/partcad/wrappers`), and skip, saying so, without it.
 
 One test runs end to end, where it finds `ccx`, `gmsh` and `build123d`, and skips otherwise: a bar held at one
 end and pulled with 100 N at the other, whose `reaction` has to come back as 100 N whatever the mesh, by
-equilibrium. Beyond that one, an end-to-end run needs the image, so this suite deliberately does not attempt one — which does *not* rule out
+equilibrium. In CI, which runs it in this package's image with `PC_REQUIRE_SOLVER=1`, it fails rather than
+skips: an image without them is what that run is there to catch. Beyond that one, an end-to-end run needs the image, so this suite deliberately does not attempt one — which does *not* rule out
 the parts most likely to be quietly wrong. What is covered is the `.frd` reader (fixed-column parsing,
 including the case where two negative values fill their fields and touch, which is what rules out splitting the
 line on whitespace), `von_mises` against its closed form, `surface_triangles` finding exactly the faces one

@@ -8,7 +8,11 @@
 # `<tag>-amd64` as PartCAD pulls it, and built here from the Dockerfile where a
 # change to the image means it is not published yet - so the solver the
 # end-to-end tests run is the one a run of PartCAD's runs, and they run rather
-# than skip. `image.yml` builds and publishes that image; this tests in it.
+# than skip: `PC_REQUIRE_SOLVER`, set for this run alone, makes one that would
+# skip for want of the solver, gmsh or build123d fail instead, saying which
+# (`conftest.py`) - an image without its solver must not pass as one whose
+# tests were merely skipped. `image.yml` builds and publishes that image; this
+# tests in it.
 #
 # PartCAD's half of a run -- its verdicts, its record writer and the result
 # record (`cae_support`, `record` and `cae_result`, in its wrappers) -- is read
@@ -84,6 +88,7 @@ jobs:
           docker run --rm --user root \
             --volume "${PWD}:/work" --workdir /work \
             --env PARTCAD_WRAPPERS=/work/partcad/src/partcad/wrappers \
+            --env PC_REQUIRE_SOLVER=1 \
             --env GITHUB_STEP_SUMMARY=/work/.test-summary.md \
             --env PYTHON_VERSION="${PYTHON_VERSION}" \
             --entrypoint /bin/sh "${PINNED}" -c \
