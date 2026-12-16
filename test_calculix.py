@@ -1524,9 +1524,11 @@ def test_fea_hands_over_von_mises_the_displacement_and_the_stress_tensor_in_mpa_
     notes = []
     request = {"yield_strength": 2.5e8, "safety_factor": 1.5, "max_displacement": 1.0}
     peak = float(stress_field.max())
+    # The furthest the canned displacement moves a node, in mm: the peak 'fea_calculix' works out of the same field.
+    furthest = 1.25**0.5
     loaded = _written_result(
         tmp_path,
-        lambda kept: fea_calculix._result(kept, mesh, fields, stress_field, peak, 1.1, request, notes),
+        lambda kept: fea_calculix._result(kept, mesh, fields, stress_field, peak, furthest, request, notes),
     )
     assert not notes and not loaded.problems
     assert {name: (f["unit"], f["kind"]) for name, f in loaded.fields.items()} == {
@@ -1556,8 +1558,10 @@ def test_fea_s_limits_are_the_allowable_stress_and_the_movement_allowed_with_the
     mesh, fields, stress_field = _canned_fea(tmp_path)
     request = {"yield_strength": 2.5e8, "safety_factor": 1.5, "max_displacement": 1.0}
     peak = float(stress_field.max())
+    # The furthest the canned displacement moves a node, in mm: a peak under it is a limit contradicting its field.
+    furthest = 1.25**0.5
     loaded = _written_result(
-        tmp_path, lambda kept: fea_calculix._result(kept, mesh, fields, stress_field, peak, 1.1, request, [])
+        tmp_path, lambda kept: fea_calculix._result(kept, mesh, fields, stress_field, peak, furthest, request, [])
     )
     stress, moved = loaded.limits
     assert stress["field"] == "von_mises" and stress["unit"] == "MPa"
@@ -1567,7 +1571,8 @@ def test_fea_s_limits_are_the_allowable_stress_and_the_movement_allowed_with_the
     # Where the peak is: node 5, the one loaded hardest, in millimetres in the part's frame.
     assert stress["at"] == [10.0, 10.0, 10.0]
     assert stress["held"] is True
-    assert (moved["field"], moved["threshold"], moved["peak"], moved["held"]) == ("displacement", 1.0, 1.1, False)
+    assert (moved["field"], moved["threshold"], moved["held"]) == ("displacement", 1.0, False)
+    assert moved["peak"] == pytest.approx(furthest)
 
 
 @pytest.mark.record
@@ -1604,7 +1609,9 @@ def test_a_node_calculix_wrote_nothing_for_is_said(tmp_path):
 
     mesh, fields, stress_field = _canned_fea(tmp_path, displacement=[(n, [1e-4, 0, 0]) for n in range(1, 5)])
     notes = []
-    _written_result(tmp_path, lambda kept: fea_calculix._result(kept, mesh, fields, stress_field, 1.0, 0.1, {}, notes))
+    # The peaks are the fields' own, as 'fea_calculix' works them out: a limit's peak under its field contradicts it.
+    peak = float(stress_field.max())
+    _written_result(tmp_path, lambda kept: fea_calculix._result(kept, mesh, fields, stress_field, peak, 0.1, {}, notes))
     assert notes == ["CalculiX wrote no 'DISP' at 1 of 5 nodes: the result has nought there"]
 
 
